@@ -1,0 +1,1782 @@
+namespace velo
+
+// Views. `Frame` decides once per draw what fits; every view reads it instead of guessing widths.
+
+@derive(Copy)
+struct Frame {
+    vw: f32
+    vh: f32
+    sidebar: bool
+    stage_w: f32
+    inspector: bool
+}
+
+pub fn sidebar_visible(s: AppState, vw: f32) -> bool {
+    match s.sidebar {
+        .Auto => vw >= 820.0
+        .Open => true
+        .Closed => false
+    }
+}
+
+fn frame_of(s: AppState, vw: f32, vh: f32) -> Frame {
+    let side = sidebar_visible(s, vw)
+    let stage = if side { vw - SIDEBAR_W } else { vw }
+    let need = if s.split_enabled { 720.0 } else { 420.0 }
+    return Frame {
+        vw: vw
+        vh: vh
+        sidebar: side
+        stage_w: stage
+        inspector: s.show_inspector && (s.tab is .Folders) && stage - INSPECTOR_W >= need
+    }
+}
+
+pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let th = theme_spec(s)
+    let fr = frame_of(s, v.width(), v.height())
+    let sheet_up = !(s.confirm is .None) || !(s.naming is .None) || s.welcome_open || s.keys_open || s.info_open || s.menu.open
+
+    if !sheet_up {
+        bind_shortcuts(s, fr, mut v)
+    }
+
+    // The root stays transparent so macOS paints its own sidebar material behind it.
+    v.stack("app_root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("side", ui.Box {
+                w: .Fixed { pt: if fr.sidebar { SIDEBAR_W } else { 0.0 } }
+                h: .Fill
+                style: v.style(ui.Style { clip_children: true, transition: .Curve(motion.GLIDE.enter) })
+            }) { mut v =>
+                v.spring_size()
+                draw_sidebar(s, fr, th, mut v)
+            }
+            v.stack("stage", ui.Box { w: .Fill, h: .Fill, style: v.style(st_fill(c_canvas(th))) }) { mut v =>
+                draw_art(mut v, "art", s.art, fr.stage_w, fr.vh, s.art_ms, if is_dark(th) { c_accent(th) } else { c_text(th) }, if is_dark(th) { 0.05 } else { 0.08 }, if is_dark(th) { 0.22 } else { 0.25 })
+                match s.tab {
+                    .Folders => draw_folders_view(s, fr, th, mut v)
+                    .Cleaner => draw_cleaner_view(s, fr, th, mut v)
+                    .Apps => draw_apps_view(s, fr, th, mut v)
+                    .ICloud => draw_icloud_view(s, fr, th, mut v)
+                }
+            }
+        }
+        if s.options_open && (s.tab is .Folders) {
+            draw_options_menu(s, fr, th, mut v)
+        }
+        if s.appearance_open {
+            draw_appearance_menu(s, fr, th, mut v)
+        }
+        draw_activity(s, fr, th, mut v)
+        if s.menu.open {
+            draw_context_menu(s, fr, th, mut v)
+        }
+        if s.info_open {
+            draw_info_sheet(s, fr, th, mut v)
+        }
+        if s.keys_open {
+            draw_keys_sheet(s, fr, th, mut v)
+        }
+        if s.welcome_open {
+            draw_welcome(s, fr, th, mut v)
+        }
+        if !s.toast_msg.is_empty() {
+            draw_toast(s, fr, th, mut v)
+        }
+        if !(s.naming is .None) {
+            draw_name_sheet(s, fr, th, mut v)
+        }
+        if !(s.confirm is .None) {
+            draw_confirm(s, fr, th, mut v)
+        }
+    }
+}
+
+fn bind_shortcuts(s: AppState, fr: Frame, mut v: ui.View<Msg>) {
+    let cmd = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    v.key(ui.KeyIn.Char { ch: 49u32 }, cmd, Msg.SwitchTab { tab: .Folders })
+    v.key(ui.KeyIn.Char { ch: 50u32 }, cmd, Msg.SwitchTab { tab: .Cleaner })
+    v.key(ui.KeyIn.Char { ch: 51u32 }, cmd, Msg.SwitchTab { tab: .Apps })
+    v.key(ui.KeyIn.Char { ch: 52u32 }, cmd, Msg.SwitchTab { tab: .ICloud })
+    v.key(ui.KeyIn.Char { ch: 47u32 }, cmd, Msg.ShowKeys { open: true })
+    v.key(ui.KeyIn.Char { ch: 114u32 }, cmd, Msg.RefreshDir)
+    v.key(ui.KeyIn.Char { ch: 108u32 }, both, Msg.ToggleAppearance)
+    v.key(ui.KeyIn.Char { ch: 103u32 }, both, Msg.ToggleLiquidGlass)
+    v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true, opt: true }, Msg.SetSidebar { open: !fr.sidebar })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CancelConfirm)
+    if !(s.tab is .Folders) {
+        return
+    }
+    let side = live_side(s)
+    v.key(ui.KeyIn.Char { ch: 91u32 }, cmd, Msg.GoBack { pane: side })
+    v.key(ui.KeyIn.Char { ch: 93u32 }, cmd, Msg.GoForward { pane: side })
+    v.key(ui.KeyIn.Up, cmd, Msg.GoUp { pane: side })
+    v.key(ui.KeyIn.Down, cmd, Msg.OpenActive)
+    v.key(ui.KeyIn.Char { ch: 116u32 }, cmd, Msg.NewTabActive)
+    v.key(ui.KeyIn.Char { ch: 119u32 }, cmd, Msg.CloseActiveTab)
+    v.key(ui.KeyIn.Char { ch: 92u32 }, cmd, Msg.ToggleSplitView)
+    v.key(ui.KeyIn.Char { ch: 105u32 }, cmd, Msg.SetInspector { open: !fr.inspector })
+    v.key(ui.KeyIn.Char { ch: 102u32 }, cmd, Msg.OpenSearch)
+    v.key(ui.KeyIn.Char { ch: 46u32 }, both, Msg.ToggleHidden { pane: side })
+    v.key(ui.KeyIn.Char { ch: 110u32 }, both, Msg.StartNewFolder)
+    v.key(ui.KeyIn.Backspace, cmd, Msg.AskTrashActive)
+    v.key(ui.KeyIn.Space, ui.Mods {}, Msg.QuickLook)
+    v.key(ui.KeyIn.Char { ch: 97u32 }, cmd, Msg.SelectAll)
+    v.key(ui.KeyIn.Char { ch: 99u32 }, cmd, Msg.CopyFiles)
+    v.key(ui.KeyIn.Char { ch: 120u32 }, cmd, Msg.CutFiles)
+    v.key(ui.KeyIn.Char { ch: 118u32 }, cmd, Msg.PasteFiles)
+    v.key(ui.KeyIn.Char { ch: 100u32 }, cmd, Msg.Duplicate)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, cmd, Msg.Undo)
+    v.key(ui.KeyIn.Char { ch: 99u32 }, both, Msg.CopyPaths { style: 0u64 })
+    v.key(ui.KeyIn.Char { ch: 105u32 }, ui.Mods { cmd: true, opt: true }, Msg.ShowInfo { open: true })
+    v.key(ui.KeyIn.Tab, ui.Mods { opt: true }, Msg.SwitchActivePane)
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.OpenActive)
+    bind_arrows(s, fr, side, mut v)
+}
+
+/// The arrows walk the entries in the order they are drawn.
+fn bind_arrows(s: AppState, fr: Frame, side: PaneSide, mut v: ui.View<Msg>) {
+    let p = pane_ref(s, side)
+    if p.tabs.len() == 0u64 {
+        return
+    }
+    let t = p.tabs[safe_tab_idx(p)]
+    let order = display_order(t)
+    let step = if t.view_mode is .Grid { grid_cols(pane_width(s, fr)) } else { 1u64 }
+    let n = order.len()
+    if n == 0u64 {
+        return
+    }
+    let at: u64 = 0u64
+    let found = false
+    let i: u64 = 0u64
+    while i < n {
+        if t.entries[order[i]].path == t.selected_path {
+            at = i
+            found = true
+        }
+        i += 1u64
+    }
+    let next = if !found { 0u64 } else if at + 1u64 < n { at + 1u64 } else { at }
+    let prev = if at > 0u64 { at - 1u64 } else { 0u64 }
+    let down = if !found { 0u64 } else if at + step < n { at + step } else { n - 1u64 }
+    let up = if at >= step { at - step } else { at }
+    let none = ui.Mods {}
+    v.key(ui.KeyIn.Right, none, Msg.SelectOnly { pane: side, path: t.entries[order[next]].path.clone() })
+    v.key(ui.KeyIn.Left, none, Msg.SelectOnly { pane: side, path: t.entries[order[prev]].path.clone() })
+    v.key(ui.KeyIn.Down, none, Msg.SelectOnly { pane: side, path: t.entries[order[down]].path.clone() })
+    v.key(ui.KeyIn.Up, none, Msg.SelectOnly { pane: side, path: t.entries[order[up]].path.clone() })
+}
+
+pub fn live_side(s: AppState) -> PaneSide {
+    if s.split_enabled { s.active_pane } else { .Left }
+}
+
+fn pane_ref(s: AppState, side: PaneSide) -> PaneState {
+    match side {
+        .Left => s.left_pane.clone()
+        .Right => s.right_pane.clone()
+    }
+}
+
+fn panes_stacked(s: AppState, fr: Frame) -> bool {
+    let room = if fr.inspector { fr.stage_w - INSPECTOR_W } else { fr.stage_w }
+    return s.split_enabled && room < 680.0
+}
+
+fn pane_width(s: AppState, fr: Frame) -> f32 {
+    let room = if fr.inspector { fr.stage_w - INSPECTOR_W } else { fr.stage_w }
+    if s.split_enabled && !panes_stacked(s, fr) {
+        return room * 0.5
+    }
+    return room
+}
+
+fn grid_cols(pane_w: f32) -> u64 {
+    let n = ((pane_w - 24.0) / TILE_W).to_u64()
+    if n < 2u64 { 2u64 } else if n > 12u64 { 12u64 } else { n }
+}
+
+// ============================================================================
+// SIDEBAR
+// ============================================================================
+
+fn draw_sidebar(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let st = if s.headless {
+        v.style(st_fill(c_sidebar(th)))
+    } else {
+        v.style(ui.Style { vibrancy: true })
+    }
+    let cur = {
+        let p = pane_ref(s, live_side(s))
+        if (s.tab is .Folders) && p.tabs.len() > 0u64 { p.tabs[safe_tab_idx(p)].current_dir.clone() } else { "" }
+    }
+    let fav_on: i64 = -1i64
+    let fi: u64 = 0u64
+    while fi < s.favorites.len() {
+        if !cur.is_empty() && s.favorites[fi].path == cur {
+            fav_on = fi.to_i64()
+        }
+        fi += 1u64
+    }
+    // One selection at a time: a favourite wins over the section that contains it.
+    let nav_on: i64 = match s.tab {
+        .Folders => if fav_on >= 0i64 { -1i64 } else { 0i64 }
+        .Cleaner => 1i64
+        .Apps => 2i64
+        .ICloud => 3i64
+    }
+    let row: f32 = ROW_H + 2.0
+    let favs_y = row * 4.0 + 28.0
+    let pill_y = if fav_on >= 0i64 { favs_y + fav_on.to_f32() * row } else { nav_on.to_f32() * row }
+
+    v.col("side_col", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, style: st }) { mut v =>
+        v.row("side_top", ui.Box { w: .Fill, h: .Fixed { pt: TOOLBAR_H }, align: .Center, justify: .End, pad: insets(0.0, 0.0, 8.0, 0.0) }) { mut v =>
+            icon_btn(mut v, "hide", "sidebar.left", "Ocultar barra lateral", "⌥⌘S", false, true, .BelowEnd, th, Msg.SetSidebar { open: false })
+        }
+        let scroll_st = v.style(ui.Style { overscroll: .Stretch, scroll_fade_top: 8u8 })
+        v.scroll("side_scroll", ui.Box { w: .Fill, h: .Fill, style: scroll_st }) { mut v =>
+            v.col("side_list", ui.Box { w: .Fill, h: .Hug, pad: insets(8.0, 0.0, 8.0, 8.0) }) { mut v =>
+                v.stack("places", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                    let y = v.spring("pill_y", pill_y, motion.GLIDE)
+                    v.col("pill_at", ui.Box { w: .Fill, h: .Hug, pad: insets(0.0, y, 0.0, 0.0) }) { mut v =>
+                        v.rect("pill", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, style: v.style(ui.Style { bg: .Some(c_active(th)), radius: R_CONTROL, corners: .Squircle }) })
+                    }
+                    v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        side_row(mut v, "folders", "Carpetas", "folder", "", nav_on == 0i64, th, Msg.SwitchTab { tab: .Folders })
+                        let hint = if s.clean_scanned && total_reclaimable_bytes(s) > 0u64 { fmt_bytes(total_reclaimable_bytes(s)) } else { "" }
+                        side_row(mut v, "cleaner", "Limpieza", "internaldrive", hint, nav_on == 1i64, th, Msg.SwitchTab { tab: .Cleaner })
+                        side_row(mut v, "apps", "Desinstalar", "app.badge.checkmark", if s.removal.active { "En curso" } else { "" }, nav_on == 2i64, th, Msg.SwitchTab { tab: .Apps })
+                        side_row(mut v, "icloud", "iCloud Drive", "icloud", "", nav_on == 3i64, th, Msg.SwitchTab { tab: .ICloud })
+                        v.row("fav_head", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .End, pad: insets(8.0, 0.0, 0.0, 6.0) }) { mut v =>
+                            v.text("l", "Favoritos", v.style(txt(f_caption_strong(), c_text3(th))))
+                        }
+                        let i: u64 = 0u64
+                        while i < s.favorites.len() {
+                            let f = s.favorites[i]
+                            side_row(mut v, "fav_${f.path}", f.label, f.symbol, "", i.to_i64() == fav_on, th, Msg.OpenDir { path: f.path.clone() })
+                            i += 1u64
+                        }
+                    }
+                }
+                draw_tree(s, if fav_on >= 0i64 { "" } else { cur }, th, mut v)
+            }
+        }
+        draw_side_footer(s, th, mut v)
+    }
+}
+
+fn side_row(mut v: ui.View<Msg>, key: str, label: str, symbol: str, hint: str, on: bool, th: ThemeSpec, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_hover(th).with_alpha(0.0))
+        hover_bg: .Some(if on { c_hover(th).with_alpha(0.0) } else { c_hover(th) })
+        pressed_bg: .Some(c_active(th))
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        transition: .Curve(motion.SNAP.enter)
+        pad: insets(8.0, 0.0, 8.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "i", symbol, if on { c_accent(th) } else { c_text2(th) })
+        let room = if hint.is_empty() { 136.0 } else { 78.0 }
+        v.text("l", fit_text(mut v, label, f_body(), room), v.style(txt(f_body(), c_text(th))))
+        if !hint.is_empty() {
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            v.text("h", hint, v.style(txt(f_caption(), c_text3(th))))
+        }
+    }
+}
+
+fn draw_tree(s: AppState, cur: str, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let head_st = v.style(st_ghost(false, th))
+    v.row("tree_head", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 4.0, align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0), style: head_st }) { mut v =>
+        v.on_click(Msg.ToggleTreeSection)
+        v.text("l", "Explorar", v.style(txt(f_caption_strong(), c_text3(th))))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        draw_chevron(mut v, "c", if s.tree_open { 1.0 } else { 0.0 }, c_text3(th))
+    }
+    if !s.tree_open {
+        return
+    }
+    v.col("tree", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        let i: u64 = 0u64
+        while i < s.tree.len() {
+            let n = s.tree[i]
+            let on = !cur.is_empty() && n.path == cur
+            let st = v.style(ui.Style {
+                bg: .Some(if on { c_active(th) } else { c_hover(th).with_alpha(0.0) })
+                hover_bg: .Some(c_hover(th))
+                radius: R_CONTROL
+                corners: .Squircle
+                animate: true
+                fade_enter: true
+                fade_exit: true
+                enter_dy: -6.0
+                transition: .Curve(motion.SETTLE.enter)
+            })
+            let pad = 4.0 + n.depth.to_f32() * 10.0
+            v.row("n_${n.path}", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, gap: 2.0, align: .Center, pad: insets(pad, 0.0, 6.0, 0.0), style: st }) { mut v =>
+                if n.is_app {
+                    v.spacer("chev", .Fixed { pt: 20.0 }, .Fixed { pt: 1.0 })
+                } else {
+                    v.row("chev", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(Msg.ToggleTree { path: n.path.clone() })
+                        draw_chevron(mut v, "c", if n.expanded { 1.0 } else { 0.0 }, c_text3(th))
+                    }
+                }
+                v.row("hit", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                    v.on_click(if n.is_app { Msg.ShowInPane { path: n.path.clone() } } else { Msg.OpenDir { path: n.path.clone() } })
+                    native_icon(mut v, "i", n.path.clone(), ICON_BOX)
+                    v.text("l", fit_text(mut v, n.name, f_control(), 122.0 - n.depth.to_f32() * 10.0), v.style(txt(f_control(), c_text(th))))
+                }
+            }
+            i += 1u64
+        }
+    }
+}
+
+fn draw_side_footer(s: AppState, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let used = ratio_f32(s.disk.used_bytes, s.disk.total_bytes)
+    v.row("side_foot", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, pad: insets(8.0, 4.0, 8.0, 8.0) }) { mut v =>
+        v.col("disk", ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, gap: 6.0, justify: .Center, pad: insets(8.0, 0.0, 8.0, 0.0), style: v.style(st_ghost(false, th)) }) { mut v =>
+            v.on_click(Msg.SwitchTab { tab: .Cleaner })
+            v.text("free", "${rolling_bytes(mut v, "free", s.disk.free_bytes)} libres", v.style(txt(f_caption(), c_text2(th))))
+            draw_bar(mut v, "bar", 102.0, used, if used > 0.9 { c_warn(th) } else { c_accent(th) }, th)
+        }
+        icon_btn(mut v, "help", "questionmark.circle", "Atajos y ayuda", "⌘/", s.keys_open, true, .Above, th, Msg.ShowKeys { open: true })
+        icon_btn(mut v, "look", "paintpalette", "Apariencia", "⇧⌘L", s.appearance_open, true, .Above, th, Msg.ToggleAppearance)
+    }
+}
+
+// ============================================================================
+// TOOLBAR
+// ============================================================================
+
+/// The 52 pt bar shared by the three places: sidebar button when hidden, then the content.
+fn toolbar(fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let lead: f32 = if fr.sidebar { 12.0 } else { TRAFFIC_W }
+    v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: TOOLBAR_H }, gap: 4.0, align: .Center, pad: insets(0.0, 0.0, 12.0, 0.0), style: v.style(ui.Style { snap_children: true }) }) { mut v =>
+        v.row("lead", ui.Box { w: .Fixed { pt: lead }, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { transition: .Curve(motion.GLIDE.enter) }) }) { mut v =>
+            v.spring_size()
+        }
+        if !fr.sidebar {
+            icon_btn(mut v, "show", "sidebar.left", "Mostrar barra lateral", "⌥⌘S", false, true, .Below, th, Msg.SetSidebar { open: true })
+        }
+        body(mut v)
+    }
+}
+
+fn draw_folder_toolbar(s: AppState, fr: Frame, side: PaneSide, t: FolderTab, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let wide_search = fr.stage_w >= 780.0
+    let roomy = fr.stage_w >= 560.0
+    let search_open = wide_search || s.search_open || !t.search_query.is_empty()
+    let search_w: f32 = if !search_open { CONTROL_H } else if wide_search { 180.0 } else { 150.0 }
+    let can_inspect = fr.stage_w - INSPECTOR_W >= (if s.split_enabled { 720.0 } else { 420.0 })
+    let lead: f32 = if fr.sidebar { 12.0 } else { TRAFFIC_W + 32.0 }
+    let extras: f32 = (if roomy { 64.0 } else { 0.0 }) + (if can_inspect { 32.0 } else { 0.0 })
+    // lead + back/forward + segments + options + gaps
+    let crumbs_w = fr.stage_w - lead - 64.0 - 68.0 - 32.0 - extras - search_w - 32.0
+
+    toolbar(fr, th, mut v) { mut v =>
+        let back = t.kind_lens_on || t.history_back.len() > 0u64
+        icon_btn(mut v, "back", "chevron.left", "Atrás", "⌘[", false, back, .Below, th, if t.kind_lens_on { Msg.ClearKind { pane: side } } else { Msg.GoBack { pane: side } })
+        icon_btn(mut v, "fwd", "chevron.right", "Adelante", "⌘]", false, t.history_fwd.len() > 0u64, .Below, th, Msg.GoForward { pane: side })
+        draw_crumbs(s, side, t, crumbs_w, th, mut v)
+        draw_search(side, t, search_open, wide_search, search_w, th, mut v)
+        let modes: Vec<SegItem> = [
+            SegItem { label: "", symbol: "square.grid.2x2", tip: "Iconos" },
+            SegItem { label: "", symbol: "list.bullet", tip: "Lista" },
+        ]
+        segments(mut v, "mode", modes, if t.view_mode is .Grid { 0u64 } else { 1u64 }, 28.0, th, { i => Msg.SetViewMode { pane: side, mode: if i == 0u64 { .Grid } else { .List } } })
+        icon_btn(mut v, "opts", "line.3.horizontal.decrease", "Orden y opciones", "", s.options_open, true, .Below, th, Msg.ToggleOptions)
+        if roomy {
+            icon_btn(mut v, "newdir", "folder.badge.plus", "Nueva carpeta", "⇧⌘N", false, true, .Below, th, Msg.StartNewFolder)
+            icon_btn(mut v, "split", "rectangle.split.2x1", "Doble panel", "⌘\\", s.split_enabled, true, .Below, th, Msg.ToggleSplitView)
+        }
+        if can_inspect {
+            icon_btn(mut v, "insp", "sidebar.right", "Detalles", "⌘I", fr.inspector, true, .BelowEnd, th, Msg.SetInspector { open: !fr.inspector })
+        }
+    }
+}
+
+fn draw_search(side: PaneSide, t: FolderTab, open: bool, wide: bool, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    if !open {
+        icon_btn(mut v, "find", "magnifyingglass", "Buscar", "⌘F", false, true, .Below, th, Msg.OpenSearch)
+        return
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(c_control(th))
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        fade_enter: !wide
+        transition: .Curve(motion.GLIDE.enter)
+        pad: insets(8.0, 0.0, 4.0, 0.0)
+    })
+    let q_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if t.search_query.is_empty() { c_text3(th) } else { c_text(th) }), caret_ink: .Some(c_accent(th)), font: f_control() })
+    v.row("search", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: CONTROL_H }, align: .Center, style: st }) { mut v =>
+        v.spring_size()
+        icon(mut v, "i", "magnifyingglass", c_text3(th))
+        v.field("q", "Buscar", t.search_query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, font: .Some(f_control()), style: q_st }, { move q => Msg.SetSearch { pane: side, query: move q } })
+        if !t.search_query.is_empty() || !wide {
+            v.row("x", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: v.style(st_ghost(false, th)) }) { mut v =>
+                v.on_click(Msg.ClearSearch { pane: side })
+                icon_micro(mut v, "i", "xmark", c_text2(th))
+            }
+        }
+    }
+}
+
+fn breadcrumbs(path: str, home: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let inside = !home.is_empty() && (path == home || path.starts_with("$home/"))
+    let acc = if inside { home.clone() } else { "" }
+    out.push(if inside { ("Inicio", home.clone()) } else { ("Macintosh HD", "/") })
+    let rest = if inside { path[home.len()..path.len()].clone() } else { path.clone() }
+    for seg in rest.split("/") {
+        if !seg.is_empty() {
+            acc = "$acc/$seg"
+            out.push((seg.clone(), acc.clone()))
+        }
+    }
+    return out
+}
+
+/// The path, dropping parents from the left when it does not fit.
+fn draw_crumbs(s: AppState, side: PaneSide, t: FolderTab, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let all = breadcrumbs(t.current_dir, s.home_dir)
+    if t.kind_lens_on {
+        let (label, _s, _t) = bucket_meta(t.kind_lens_id)
+        all.push((label, ""))
+    }
+    let n = all.len()
+    let used: f32 = 0.0
+    let first = n
+    while first > 0u64 {
+        let w = v.measure_text(all[first - 1u64].0, f_control()) + 28.0
+        if first < n && used + w > width {
+            break
+        }
+        used += w
+        first -= 1u64
+    }
+    v.row("crumbs", ui.Box { w: .Fill, h: .Fixed { pt: CONTROL_H }, align: .Center }) { mut v =>
+        let i = first
+        while i < n {
+            let last = i + 1u64 == n
+            let (name, path) = all[i].clone()
+            if i > first {
+                icon_micro(mut v, "sep_$i", "chevron.right", c_text3(th))
+            }
+            let shown = if last { fit_text(mut v, name, f_strong(), width - 16.0) } else { name.clone() }
+            let st = if last { v.style(ui.Style { fade_enter: true, pad: insets(6.0, 0.0, 6.0, 0.0) }) } else { v.style(ui.Style {
+                hover_bg: .Some(c_hover(th))
+                pressed_bg: .Some(c_active(th))
+                radius: 6.0
+                corners: .Squircle
+                animate: true
+                transition: .Curve(motion.SNAP.enter)
+                pad: insets(6.0, 0.0, 6.0, 0.0)
+            }) }
+            v.row("c_$i$name", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, style: st }) { mut v =>
+                if !last {
+                    v.on_click(if path == t.current_dir { Msg.ClearKind { pane: side } } else { Msg.OpenDirIn { pane: side, path: path.clone() } })
+                }
+                v.text("t", shown, v.style(txt(if last { f_strong() } else { f_control() }, if last { c_text(th) } else { c_text2(th) })))
+            }
+            i += 1u64
+        }
+    }
+}
+
+// ============================================================================
+// FOLDERS
+// ============================================================================
+
+fn visible_entries(t: FolderTab) -> Vec<u64> {
+    let q = fold_ascii(t.search_query.trim())
+    let out: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < t.entries.len() {
+        let hit = q.is_empty() || fold_ascii(t.entries[i].name).contains(q)
+        if hit && (!t.kind_lens_on || bucket_id_of(t.entries[i]) == t.kind_lens_id) {
+            out.push(i)
+        }
+        i += 1u64
+    }
+    return out
+}
+
+fn selected_entry(t: FolderTab) -> Option<FileEntry> {
+    if t.selected_path.is_empty() {
+        return .None
+    }
+    for e in t.entries {
+        if e.path == t.selected_path {
+            return .Some(e.clone())
+        }
+    }
+    return .None
+}
+
+fn split_stage(t: FolderTab, idxs: Vec<u64>) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+    let dirs: Vec<u64> = []
+    let apps: Vec<u64> = []
+    let files: Vec<u64> = []
+    for i in idxs {
+        let e = t.entries[i]
+        if e.is_dir && is_app_bundle(e.name, true) {
+            apps.push(i)
+        } else if e.is_dir {
+            dirs.push(i)
+        } else {
+            files.push(i)
+        }
+    }
+    return (dirs, apps, files)
+}
+
+fn pretty_name(name: str, is_dir: bool) -> str {
+    if is_app_bundle(name, is_dir) {
+        return name[0u64..name.len() - 4u64].clone()
+    }
+    return name.clone()
+}
+
+pub fn plural(n: u64, one: str, many: str) -> str {
+    if n == 1u64 { "1 $one" } else { "$n $many" }
+}
+
+fn entry_caption(e: FileEntry) -> str {
+    if e.is_dir && !is_app_bundle(e.name, true) && !(e.size_computed && e.size_bytes > 0u64) {
+        return if e.child_count == 0u64 { "Vacía" } else { plural(e.child_count, "elemento", "elementos") }
+    }
+    if e.is_dir && !e.size_computed {
+        return "App"
+    }
+    return fmt_bytes(e.size_bytes)
+}
+
+fn draw_folders_view(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let side = live_side(s)
+    let p = pane_ref(s, side)
+    if p.tabs.len() == 0u64 {
+        return
+    }
+    let t = p.tabs[safe_tab_idx(p)]
+    // An entry on its way to the Trash is no longer the selection.
+    let sel: Option<FileEntry> = if s.leaving.contains(t.selected_path) { .None } else { selected_entry(t) }
+    v.col("folders", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_folder_toolbar(s, fr, side, t, th, mut v)
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.stack("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if panes_stacked(s, fr) {
+                    v.col("panes_v", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_panes(s, fr, true, th, mut v) }
+                } else {
+                    v.row("panes_h", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_panes(s, fr, false, th, mut v) }
+                }
+                if sel is .Some(e) && !fr.inspector {
+                    draw_selection_bar(s, side, e, pane_width(s, fr), th, mut v)
+                }
+            }
+            v.row("insp", ui.Box {
+                w: .Fixed { pt: if fr.inspector { INSPECTOR_W } else { 0.0 } }
+                h: .Fill
+                style: v.style(ui.Style { clip_children: true, transition: .Curve(motion.GLIDE.enter) })
+            }) { mut v =>
+                v.spring_size()
+                draw_inspector(s, side, t, sel, th, mut v)
+            }
+        }
+        draw_status(s, t, fr, th, mut v)
+    }
+}
+
+fn draw_panes(s: AppState, fr: Frame, stacked: bool, th: ThemeSpec, mut v: ui.View<Msg>) {
+    draw_pane(s, fr, .Left, th, mut v)
+    if s.split_enabled {
+        let line = v.style(st_fill(c_divider(th)))
+        if stacked {
+            v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line })
+        } else {
+            v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: line })
+        }
+        draw_pane(s, fr, .Right, th, mut v)
+    }
+}
+
+fn draw_pane(s: AppState, fr: Frame, side: PaneSide, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let p = pane_ref(s, side)
+    if p.tabs.len() == 0u64 {
+        return
+    }
+    let t = p.tabs[safe_tab_idx(p)]
+    let focused = live_side(s) == side
+    let width = pane_width(s, fr)
+    let idxs = visible_entries(t)
+    let st = v.style(ui.Style { fade_enter: side is .Right, fade_exit: side is .Right, transition: .Curve(motion.GLIDE.enter) })
+    v.col(pane_prefix(side), ui.Box { w: .Fill, h: .Fill, style: st }) { mut v =>
+        v.on_click(if focused { Msg.ClearSelection { pane: side } } else { Msg.FocusPane { pane: side } })
+        if s.split_enabled || p.tabs.len() > 1u64 {
+            draw_tabs(s, side, p, focused, width, th, mut v)
+        }
+        if t.view_mode is .List && idxs.len() > 0u64 {
+            draw_list_head(side, t, width, th, mut v)
+        }
+        let scroll_st = v.style(ui.Style { overscroll: .Stretch, scroll_fade_top: 8u8, fade_enter: true, enter_dy: 10.0, transition: .Curve(motion.SETTLE.enter) })
+        v.scroll("scroll_${t.id}_${t.current_dir}${t.kind_lens_id}", ui.Box { w: .Fill, h: .Fill, style: scroll_st }) { mut v =>
+            // The floating selection bar never hides the last row.
+            let foot: f32 = if fr.inspector { 16.0 } else { 64.0 }
+            v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: insets(12.0, 4.0, 12.0, foot) }) { mut v =>
+                if s.opening && idxs.len() == 0u64 {
+                    draw_opening(th, mut v)
+                } else if idxs.len() == 0u64 {
+                    draw_empty(side, t, th, mut v)
+                } else if t.view_mode is .Grid {
+                    draw_grid(s, side, t, idxs, focused, grid_cols(width), width, th, mut v)
+                } else {
+                    draw_list(s, side, t, idxs, focused, width, th, mut v)
+                }
+            }
+        }
+    }
+    v.on_input({ move ev => pane_input(ev, side) })
+}
+
+/// Right click on an entry opens its menu; Command and Shift extend the selection; two clicks open.
+fn entry_input(ev: ui.InputEvent, side: PaneSide, path: str, is_dir: bool) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Down { button, clicks } => {
+            if button is .Right || (button is .Left && ev.mods.ctrl) {
+                return .Send(Msg.OpenMenu { pane: side, path: path.clone(), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })
+            }
+            if !(button is .Left) { return .Pass }
+            if ev.mods.cmd { return .Send(Msg.ToggleMark { pane: side, path: path.clone() }) }
+            if ev.mods.shift { return .Send(Msg.ExtendMark { pane: side, path: path.clone() }) }
+            if clicks == 2u32 { return .Send(Msg.OpenSelectedOrEntry { pane: side, path: path.clone(), is_dir: is_dir }) }
+            return .Pass
+        }
+        _ => .Pass
+    }
+}
+
+fn pane_input(ev: ui.InputEvent, side: PaneSide) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Down { button, clicks: _ } => if button is .Right {
+            .Send(Msg.OpenMenu { pane: side, path: "", x: ev.rect.x + ev.x, y: ev.rect.y + ev.y })
+        } else {
+            .Pass
+        }
+        _ => .Pass
+    }
+}
+
+fn draw_tabs(s: AppState, side: PaneSide, p: PaneState, focused: bool, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let n = p.tabs.len()
+    let at = safe_tab_idx(p)
+    let room = (width - 24.0 - 32.0) / n.to_f32() - 4.0
+    let tab_w = if room > 160.0 { 160.0 } else if room < 56.0 { 56.0 } else { room }
+    v.row("tabs", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 4.0, align: .Center, pad: insets(12.0, 0.0, 12.0, 0.0) }) { mut v =>
+        let i: u64 = 0u64
+        while i < n {
+            let t = p.tabs[i]
+            let on = i == at
+            let st = v.style(ui.Style {
+                bg: .Some(if on { if focused { c_active(th) } else { c_control(th) } } else { c_hover(th).with_alpha(0.0) })
+                hover_bg: .Some(if on { c_active(th) } else { c_hover(th) })
+                radius: R_CONTROL
+                corners: .Squircle
+                animate: true
+                fade_enter: true
+                fade_exit: true
+                transition: .Curve(motion.GLIDE.enter)
+                pad: insets(8.0, 0.0, 4.0, 0.0)
+            })
+            v.row("tab_${t.id}", ui.Box { w: .Fixed { pt: tab_w }, h: .Fixed { pt: CONTROL_H }, gap: 6.0, align: .Center, style: st }) { mut v =>
+                v.on_click(Msg.SelectTab { pane: side, tab_idx: i })
+                let over = v.hover_within(v.scope_id())
+                icon(mut v, "i", tab_symbol_for_path(t.current_dir, s.home_dir, s.icloud_dir), if on && focused { c_accent(th) } else { c_text2(th) })
+                let name = tab_title_for_path(t.current_dir, s.home_dir, s.icloud_dir)
+                v.text("t", fit_text(mut v, name, f_control(), tab_w - 58.0), v.style(txt(f_control(), if on { c_text(th) } else { c_text2(th) })))
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                if (over || on) && (n > 1u64 || side is .Right) {
+                    v.row("x", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: v.style(st_ghost(false, th)) }) { mut v =>
+                        v.on_click(Msg.CloseTab { pane: side, tab_idx: i })
+                        icon_micro(mut v, "i", "xmark", c_text2(th))
+                    }
+                }
+            }
+            i += 1u64
+        }
+        icon_btn(mut v, "plus", "plus", "Nueva pestaña", "⌘T", false, true, .Below, th, Msg.NewTab { pane: side, path: "" })
+    }
+}
+
+fn draw_opening(th: ThemeSpec, mut v: ui.View<Msg>) {
+    v.col("opening", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: insets(16.0, 72.0, 16.0, 40.0) }) { mut v =>
+        draw_folder(mut v, "art", .Slate, "", 0u64, 0.0, 1.0, th)
+        v.text("t", "Abriendo carpeta", v.style(txt(f_strong(), c_text(th))))
+        v.text("h", "Si macOS pide permiso, acéptalo para ver tus archivos.", v.style(txt_mid(f_caption(), c_text2(th))))
+    }
+}
+
+fn draw_empty(side: PaneSide, t: FolderTab, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let searching = !t.search_query.is_empty()
+    v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: insets(16.0, 72.0, 16.0, 40.0), style: v.style(st_arrive()) }) { mut v =>
+        draw_folder(mut v, "art", .Slate, if searching { "magnifyingglass" } else { "" }, 0u64, 0.0, 1.0, th)
+        v.text("t", if searching { "Nada coincide con «${trim_display(t.search_query, 24u64)}»" } else { "Esta carpeta está vacía" }, v.style(txt(f_strong(), c_text(th))))
+        if searching {
+            text_btn(mut v, "a", "Borrar búsqueda", "", .Secondary, false, th, Msg.ClearSearch { pane: side })
+        } else {
+            text_btn(mut v, "a", "Nueva carpeta", "folder.badge.plus", .Secondary, false, th, Msg.StartNewFolder)
+        }
+    }
+}
+
+fn tracks(cols: u64) -> Vec<ui.GridTrack> {
+    let out: Vec<ui.GridTrack> = []
+    let i: u64 = 0u64
+    while i < cols {
+        out.push(.Fr { n: 1.0 })
+        i += 1u64
+    }
+    return out
+}
+
+fn draw_grid(s: AppState, side: PaneSide, t: FolderTab, idxs: Vec<u64>, focused: bool, cols: u64, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let (dirs, apps, files) = split_stage(t, idxs)
+    let kinds = if t.group_by_kind && !t.kind_lens_on && t.search_query.is_empty() { collect_kind_buckets(t.entries, files) } else { [] }
+    let loose = kinds.len() == 0u64 && files.len() > 0u64
+    let groups = (if dirs.len() > 0u64 { 1u64 } else { 0u64 }) + (if apps.len() > 0u64 { 1u64 } else { 0u64 }) + (if kinds.len() > 0u64 || loose { 1u64 } else { 0u64 })
+    let tw = (width - 24.0) / cols.to_f32()
+
+    if dirs.len() > 0u64 {
+        draw_group(mut v, "dirs", if groups > 1u64 { "Carpetas" } else { "" }, cols, th) { mut v =>
+            let i: u64 = 0u64
+            while i < dirs.len() {
+                draw_entry_tile(s, side, t, t.entries[dirs[i]], i, focused, tw, th, mut v)
+                i += 1u64
+            }
+        }
+    }
+    if apps.len() > 0u64 {
+        draw_group(mut v, "apps", if groups > 1u64 { "Aplicaciones" } else { "" }, cols, th) { mut v =>
+            let i: u64 = 0u64
+            while i < apps.len() {
+                draw_entry_tile(s, side, t, t.entries[apps[i]], i, focused, tw, th, mut v)
+                i += 1u64
+            }
+        }
+    }
+    if kinds.len() > 0u64 {
+        draw_group(mut v, "kinds", if groups > 1u64 { "Archivos por tipo" } else { "" }, cols, th) { mut v =>
+            let i: u64 = 0u64
+            while i < kinds.len() {
+                let b = kinds[i]
+                tile(mut v, "k_${b.id}", b.label, if tw < 156.0 { "${b.count}, ${fmt_bytes(b.bytes)}" } else { "${plural(b.count, "archivo", "archivos")}, ${fmt_bytes(b.bytes)}" }, false, false, i, tw, th, Msg.OpenKind { pane: side, bucket: b.id.clone() }, { _ev => ui.Reply<Msg>.Pass }) { mut v, lift =>
+                    draw_folder(mut v, "art", b.tone, b.symbol, b.count, lift, 1.0, th)
+                }
+                i += 1u64
+            }
+        }
+    }
+    if loose {
+        draw_group(mut v, "files", if groups > 1u64 { "Archivos" } else { "" }, cols, th) { mut v =>
+            let i: u64 = 0u64
+            while i < files.len() {
+                draw_entry_tile(s, side, t, t.entries[files[i]], i, focused, tw, th, mut v)
+                i += 1u64
+            }
+        }
+    }
+}
+
+fn draw_group(mut v: ui.View<Msg>, key: str, label: str, cols: u64, th: ThemeSpec, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: v.style(ui.Style { animate: true, transition: .Curve(motion.REFLOW.enter) }) }) { mut v =>
+        if !label.is_empty() {
+            v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v =>
+                v.text("l", label, v.style(txt(f_caption_strong(), c_text3(th))))
+            }
+        }
+        let tr = tracks(cols)
+        v.grid("g", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, tr.view_of()) { mut v => body(mut v) }
+    }
+}
+
+fn draw_entry_tile(s: AppState, side: PaneSide, t: FolderTab, e: FileEntry, ix: u64, focused: bool, tw: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let on = is_picked(t, e.path)
+    let is_folder = e.is_dir && !is_app_bundle(e.name, true)
+    let msg = Msg.SelectEntry { pane: side, path: e.path.clone() }
+    tile(mut v, "e_${e.path}", pretty_name(e.name, e.is_dir), entry_caption(e), on, s.leaving.contains(e.path), ix, tw, th, move msg, { ev => entry_input(ev, side, e.path, e.is_dir) }) { mut v, lift =>
+        if is_folder {
+            let g = folder_glyph(e.name)
+            draw_folder(mut v, "art", folder_tone(e.name), if g == "folder.fill" { "" } else { g }, e.child_count, lift, 1.0, th)
+        } else {
+            v.row("ic", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 78.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { scale: 1.0 + 0.04 * lift }) }) { mut v =>
+                native_icon(mut v, "i", e.path.clone(), NATIVE_L)
+            }
+        }
+    }
+    let _ = focused
+}
+
+/// One grid cell. Arrives in cascade, slides when its neighbours change, shrinks away when deleted.
+fn tile(
+    mut v: ui.View<Msg>,
+    key: str,
+    name: str,
+    caption: str,
+    on: bool,
+    leaving: bool,
+    ix: u64,
+    tw: f32,
+    th: ThemeSpec,
+    move msg: Msg,
+    input: |ui.InputEvent| -> ui.Reply<Msg>,
+    art: |mut ui.View<Msg>, f32| -> (),
+) {
+    let late = if ix > 14u64 { 14.0 } else { ix.to_f32() }
+    let cell = v.style(ui.Style {
+        animate: true
+        fade_enter: true
+        fade_exit: leaving
+        enter_dy: 6.0 + late * 1.6
+        snap_children: true
+        group_opacity: true
+        scale: if leaving { 0.72 } else { 1.0 }
+        opacity: if leaving { 0.0 } else { 1.0 }
+        transition: .Curve(motion.REFLOW.enter)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: insets(2.0, 2.0, 2.0, 2.0), style: cell }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(if on { c_accent_soft(th) } else { c_hover(th).with_alpha(0.0) })
+            hover_bg: .Some(if on { c_accent_soft(th) } else { c_hover(th) })
+            pressed_bg: .Some(if on { c_accent_soft(th) } else { c_active(th) })
+            radius: R_CARD
+            corners: .Squircle
+            animate: true
+            transition: .Curve(motion.SNAP.enter)
+            pad: insets(6.0, 10.0, 6.0, 8.0)
+        })
+        v.col("hit", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: st }) { mut v =>
+            if !leaving {
+                v.on_click(move msg)
+            }
+            let lift = v.spring("lift", if on || v.hover_within(v.scope_id()) { 1.0 } else { 0.0 }, motion.POP)
+            art(mut v, lift)
+            let room = tw - 20.0
+            if v.measure_text(name, f_control()) > room {
+                tooltip(mut v, trim_display(name, 64u64), "", .Above, th)
+            }
+            v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Center }) { mut v =>
+                // Fixed line heights: a name never pushes the grid while widths are still moving.
+                let line = v.style(ui.Style { clip_children: true })
+                v.row("nl", ui.Box { w: .Fill, h: .Fixed { pt: 15.0 }, justify: .Center, style: line }) { mut v =>
+                    v.text("n", fit_text(mut v, name, f_control(), room), v.style(txt_mid(f_control(), c_text(th))))
+                }
+                v.row("cl", ui.Box { w: .Fill, h: .Fixed { pt: 14.0 }, justify: .Center, style: line }) { mut v =>
+                    v.text("c", fit_text(mut v, caption, f_caption(), room), v.style(txt_mid(f_caption(), c_text3(th))))
+                }
+            }
+        }
+        v.on_input({ move ev => input(ev) })
+    }
+}
+
+// ---- List ----
+
+@derive(Copy)
+struct ListCols {
+    kind: bool
+    bar: bool
+}
+
+fn list_cols(width: f32) -> ListCols {
+    ListCols { kind: width >= 640.0, bar: width >= 460.0 }
+}
+
+fn draw_list_head(side: PaneSide, t: FolderTab, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let cols = list_cols(width)
+    v.row("list_head", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, pad: insets(20.0, 0.0, 20.0, 0.0) }) { mut v =>
+        head_cell(mut v, "name", "Nombre", .Fill, false, t, .Name, side, th)
+        if cols.kind {
+            head_cell(mut v, "kind", "Tipo", .Fixed { pt: 96.0 }, false, t, .Kind, side, th)
+        }
+        head_cell(mut v, "size", "Tamaño", .Fixed { pt: if cols.bar { 152.0 } else { 72.0 } }, true, t, .Size, side, th)
+    }
+}
+
+fn head_cell(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, end: bool, t: FolderTab, by: SortBy, side: PaneSide, th: ThemeSpec) {
+    let on = t.sort_by == by
+    v.row(key, ui.Box { w: w, h: .Fixed { pt: 24.0 }, gap: 2.0, align: .Center, justify: if end { .End } else { .Start } }) { mut v =>
+        v.on_click(Msg.SetSort { pane: side, by: by })
+        v.text("l", label, v.style(txt(f_caption_strong(), if on { c_text(th) } else { c_text3(th) })))
+        if on {
+            draw_chevron(mut v, "dir", if t.sort_desc { 1.0 } else { -1.0 }, c_text2(th))
+        }
+    }
+}
+
+fn draw_list(s: AppState, side: PaneSide, t: FolderTab, idxs: Vec<u64>, focused: bool, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let cols = list_cols(width)
+    let most: u64 = 1u64
+    for i in idxs {
+        if t.entries[i].size_bytes > most {
+            most = t.entries[i].size_bytes
+        }
+    }
+    let name_w = width - 40.0 - 28.0 - (if cols.bar { 178.0 } else { 98.0 }) - (if cols.kind { 112.0 } else { 0.0 })
+    v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        let k: u64 = 0u64
+        while k < idxs.len() {
+            let e = t.entries[idxs[k]]
+            let on = is_picked(t, e.path)
+            let leaving = s.leaving.contains(e.path)
+            let late = if k > 16u64 { 16.0 } else { k.to_f32() }
+            let cell = v.style(ui.Style {
+                animate: true
+                fade_enter: true
+                fade_exit: leaving
+                enter_dy: 4.0 + late
+                snap_children: true
+                group_opacity: true
+                opacity: if leaving { 0.0 } else { 1.0 }
+                scale: if leaving { 0.92 } else { 1.0 }
+                transition: .Curve(motion.REFLOW.enter)
+            })
+            v.row("e_${e.path}", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, style: cell }) { mut v =>
+                v.row("hit", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, style: v.style(st_row(on, focused, th)) }) { mut v =>
+                    if !leaving {
+                        v.on_click(Msg.SelectEntry { pane: side, path: e.path.clone() })
+                    }
+                    native_icon(mut v, "i", e.path.clone(), NATIVE_S)
+                    v.text("n", fit_text(mut v, pretty_name(e.name, e.is_dir), f_body(), name_w), v.style(txt(f_body(), c_text(th))))
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    if cols.kind {
+                        v.text_box("k", category_label(e.category, e.ext), .Fixed { pt: 96.0 }, .Hug, v.style(txt(f_control(), c_text3(th))))
+                    }
+                    if cols.bar {
+                        draw_bar(mut v, "bar", 72.0, ratio_f32(e.size_bytes, most), c_accent(th).with_alpha(0.6), th)
+                    }
+                    let sized = !e.is_dir || (e.size_computed && e.size_bytes > 0u64)
+                    v.text_box("s", if sized { fmt_bytes(e.size_bytes) } else if e.is_dir && !is_app_bundle(e.name, true) { if e.child_count == 0u64 { "Vacía" } else { "${e.child_count} elem." } } else { "" }, .Fixed { pt: 72.0 }, .Hug, v.style(txt_end(f_control(), c_text2(th))))
+                }
+                v.on_input({ move ev => entry_input(ev, side, e.path, e.is_dir) })
+            }
+            k += 1u64
+        }
+    }
+}
+
+fn draw_status(s: AppState, t: FolderTab, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let idxs = visible_entries(t)
+    let sum: u64 = 0u64
+    for i in idxs {
+        sum += t.entries[i].size_bytes
+    }
+    v.row("status", ui.Box { w: .Fill, h: .Fixed { pt: STATUS_H }, gap: 8.0, align: .Center, pad: insets(20.0, 0.0, 20.0, 0.0) }) { mut v =>
+        let st = v.style(txt(f_caption(), c_text3(th)))
+        let count = plural(idxs.len(), "elemento", "elementos")
+        v.text("n", if sum > 0u64 { "$count, ${rolling_bytes(mut v, "sum", sum)}" } else { count }, st)
+        if t.measuring {
+            ui.kit.spinner(mut v, "spin", 12.0, c_text3(th))
+            v.text("m", "Midiendo carpetas", st)
+        }
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        if s.split_enabled {
+            let first = live_side(s) is .Left
+            let name = if panes_stacked(s, fr) { if first { "Panel superior" } else { "Panel inferior" } } else { if first { "Panel izquierdo" } else { "Panel derecho" } }
+            v.text("side", name, st)
+        }
+    }
+}
+
+// ============================================================================
+// SELECTION: inspector, or a floating bar when there is no room for it
+// ============================================================================
+
+/// The same actions, in the same order and size, wherever a selection is shown.
+fn draw_actions(s: AppState, side: PaneSide, e: FileEntry, at: TipAt, th: ThemeSpec, mut v: ui.View<Msg>) {
+    icon_btn(mut v, "a_look", "eye", "Vista rápida", "Espacio", false, true, at, th, Msg.QuickLook)
+    icon_btn(mut v, "a_copy", "link", "Copiar ruta", "⇧⌘C", false, true, at, th, Msg.CopyPaths { style: 0u64 })
+    if can_extract(e) {
+        icon_btn(mut v, "a_unzip", "arrow.up.bin", "Descomprimir aquí", "", false, true, at, th, Msg.ExtractActive)
+    } else {
+        icon_btn(mut v, "a_zip", "archivebox", "Comprimir en ZIP", "", false, true, at, th, Msg.Compress { format: "zip" })
+    }
+    icon_btn(mut v, "a_info", "info.circle", "Más información", "⌥⌘I", false, true, at, th, Msg.ShowInfo { open: true })
+    icon_btn(mut v, "a_name", "pencil", "Renombrar", "", false, true, at, th, Msg.StartRename)
+    icon_btn(mut v, "a_trash", "trash", "Mover a la Papelera", "⌘⌫", false, true, if at is .Above { .Above } else { .BelowEnd }, th, Msg.AskTrashActive)
+    let _ = side
+    let _ = s
+}
+
+fn draw_selection_bar(s: AppState, side: PaneSide, e: FileEntry, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    v.col("sel_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: insets(8.0, 0.0, 8.0, 8.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("sel_bar", ui.Box { w: .Hug, h: .Fixed { pt: 44.0 }, gap: 4.0, align: .Center, style: v.style(st_float(th, R_CARD, 8.0, 16.0)) }) { mut v =>
+            let room = width - 16.0 - (if s.split_enabled { 362.0 } else { 294.0 })
+            if room > 72.0 {
+                let many = picked_here(s)
+                let name = fit_text(mut v, if many.len() > 1u64 { many_label(many) } else { pretty_name(e.name, e.is_dir) }, f_control(), if room > 180.0 { 180.0 } else { room })
+                native_icon(mut v, "i", e.path.clone(), NATIVE_S)
+                v.row("nm", ui.Box { w: .Hug, h: .Hug, pad: insets(4.0, 0.0, 8.0, 0.0) }) { mut v =>
+                    v.text("t", name, v.style(txt(f_control(), c_text(th))))
+                }
+            }
+            if s.split_enabled {
+                icon_btn(mut v, "b_copy", "doc.on.doc", "Copiar al otro panel", "", false, true, .Above, th, Msg.CopyToOtherPane)
+                icon_btn(mut v, "b_move", "arrow.right.doc.on.clipboard", "Mover al otro panel", "", false, true, .Above, th, Msg.MoveToOtherPane)
+            }
+            draw_actions(s, side, e, .Above, th, mut v)
+            text_btn(mut v, "open", "Abrir", "", .Primary, false, th, Msg.OpenSelectedOrEntry { pane: side, path: e.path.clone(), is_dir: e.is_dir })
+        }
+    }
+}
+
+fn draw_inspector(s: AppState, side: PaneSide, t: FolderTab, sel: Option<FileEntry>, th: ThemeSpec, mut v: ui.View<Msg>) {
+    v.row("insp_in", ui.Box { w: .Fixed { pt: INSPECTOR_W }, h: .Fill }) { mut v =>
+        v.rect("line", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(st_fill(c_divider(th))) })
+        let scroll_st = v.style(ui.Style { overscroll: .Stretch })
+        v.scroll("insp_scroll", ui.Box { w: .Fill, h: .Fill, style: scroll_st }) { mut v =>
+            match sel {
+                .Some(e) => if t.marked.len() > 1u64 {
+                    draw_group_details(s, t, th, mut v)
+                } else {
+                    draw_entry_details(s, side, e, th, mut v)
+                }
+                .None => draw_folder_details(s, side, t, th, mut v)
+            }
+        }
+    }
+}
+
+fn draw_entry_details(s: AppState, side: PaneSide, e: FileEntry, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let app = is_app_bundle(e.name, e.is_dir)
+    let folder = e.is_dir && !app
+    v.col("d_${e.path}", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: insets(16.0, 12.0, 16.0, 16.0), style: v.style(st_arrive()) }) { mut v =>
+        v.row("art", ui.Box { w: .Fill, h: .Fixed { pt: 112.0 }, align: .Center, justify: .Center }) { mut v =>
+            if folder {
+                let g = folder_glyph(e.name)
+                draw_folder(mut v, "f", folder_tone(e.name), if g == "folder.fill" { "" } else { g }, e.child_count, 1.0, 1.3, th)
+            } else {
+                native_icon(mut v, "i", e.path.clone(), NATIVE_XL)
+            }
+        }
+        v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.text("n", fit_text(mut v, pretty_name(e.name, e.is_dir), f_strong(), 204.0), v.style(txt_mid(f_strong(), c_text(th))))
+            v.text("p", fit_text(mut v, compact_path(e.path, s.home_dir), f_caption(), 204.0), v.style(txt_mid(f_caption(), c_text3(th))))
+        }
+        v.col("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            if can_extract(e) {
+                text_btn(mut v, "unzip", "Descomprimir aquí", "", .Primary, true, th, Msg.ExtractActive)
+            } else {
+                text_btn(mut v, "open", "Abrir", "", .Primary, true, th, Msg.OpenSelectedOrEntry { pane: side, path: e.path.clone(), is_dir: e.is_dir })
+            }
+            if app {
+                text_btn(mut v, "off", "Desinstalar", "", .Secondary, true, th, Msg.UninstallActive)
+            }
+            v.row("more", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                draw_actions(s, side, e, .Below, th, mut v)
+            }
+        }
+        v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            fact(mut v, "kind", "Tipo", category_label(if app { .App } else { e.category }, e.ext), th)
+            if !e.is_dir || (e.size_computed && e.size_bytes > 0u64) {
+                fact(mut v, "size", "Tamaño", fmt_bytes(e.size_bytes), th)
+            }
+            if folder {
+                fact(mut v, "inside", "Contiene", plural(e.child_count, "elemento", "elementos"), th)
+            }
+            if s.info.path == e.path {
+                for f in info_facts(s, false) { fact(mut v, f.0, f.0, fit_text(mut v, f.1, f_control(), 128.0), th) }
+            }
+        }
+        if s.preview_path == e.path && !s.preview_body.is_empty() {
+            draw_code(s.preview_body, th, mut v)
+        }
+    }
+}
+
+fn draw_folder_details(s: AppState, side: PaneSide, t: FolderTab, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let name = tab_title_for_path(t.current_dir, s.home_dir, s.icloud_dir)
+    let sum: u64 = 0u64
+    let top: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < t.entries.len() {
+        sum += t.entries[i].size_bytes
+        i += 1u64
+    }
+    // The three heaviest entries, whatever the current order.
+    while top.len() < 3u64 {
+        let best: i64 = -1i64
+        let k: u64 = 0u64
+        while k < t.entries.len() {
+            if t.entries[k].size_bytes > 0u64 && !top.contains(k) && (best < 0i64 || t.entries[k].size_bytes > t.entries[best.to_u64()].size_bytes) {
+                best = k.to_i64()
+            }
+            k += 1u64
+        }
+        if best < 0i64 {
+            break
+        }
+        top.push(best.to_u64())
+    }
+    v.col("here_${t.current_dir}", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: insets(16.0, 12.0, 16.0, 16.0), style: v.style(st_arrive()) }) { mut v =>
+        v.row("art", ui.Box { w: .Fill, h: .Fixed { pt: 112.0 }, align: .Center, justify: .Center }) { mut v =>
+            let g = folder_glyph(name)
+            draw_folder(mut v, "f", folder_tone(name), if g == "folder.fill" { "" } else { g }, t.entries.len(), 0.0, 1.3, th)
+        }
+        v.col("who", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.text("n", fit_text(mut v, name, f_strong(), 204.0), v.style(txt_mid(f_strong(), c_text(th))))
+        }
+        v.col("facts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            fact(mut v, "inside", "Contiene", plural(t.entries.len(), "elemento", "elementos"), th)
+            if sum > 0u64 {
+                fact(mut v, "size", "Tamaño", rolling_bytes(mut v, "here", sum), th)
+            }
+        }
+        if top.len() > 0u64 {
+            v.col("heavy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("h", "Lo que más ocupa", v.style(txt(f_caption_strong(), c_text3(th))))
+                for ix in top {
+                    let e = t.entries[ix]
+                    v.row("h_${e.path}", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: v.style(ui.Style { animate: true, fade_enter: true, transition: .Curve(motion.REFLOW.enter) }) }) { mut v =>
+                        v.on_click(Msg.SelectOnly { pane: side, path: e.path.clone() })
+                        native_icon(mut v, "i", e.path.clone(), NATIVE_S)
+                        v.text("n", fit_text(mut v, pretty_name(e.name, e.is_dir), f_control(), 112.0), v.style(txt(f_control(), c_text(th))))
+                        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                        v.text("s", fmt_bytes(e.size_bytes), v.style(txt(f_caption(), c_text3(th))))
+                    }
+                }
+            }
+        }
+        if s.tips_on { draw_tip(s, th, mut v) }
+    }
+}
+
+fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, th: ThemeSpec) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+        v.text("l", label, v.style(txt(f_control(), c_text3(th))))
+        v.text("v", value, v.style(txt(f_control(), c_text(th))))
+    }
+}
+
+fn draw_code(body: str, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let lines = body.lines()
+    v.col("code", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets.all(8.0), style: v.style(ui.Style { bg: .Some(c_surface(th)), radius: R_CONTROL, corners: .Squircle, animate: true, clip_children: true }) }) { mut v =>
+        let i: u64 = 0u64
+        while i < lines.len() && i < 10u64 {
+            v.text_box("l$i", trim_display(lines[i], 28u64), .Fill, .Hug, v.style(txt(f_code(), c_text2(th))))
+            i += 1u64
+        }
+    }
+}
+
+// ============================================================================
+// MENUS
+// ============================================================================
+
+fn menu_row(mut v: ui.View<Msg>, key: str, symbol: str, label: str, keys: str, th: ThemeSpec, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: v.style(st_row(false, true, th)) }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "i", symbol, c_text2(th))
+        v.text("l", label, v.style(txt(f_control(), c_text(th))))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        if !keys.is_empty() {
+            v.text("k", keys, v.style(txt(f_caption(), c_text3(th))))
+        }
+    }
+}
+
+fn switch_row(mut v: ui.View<Msg>, key: str, symbol: str, label: str, on: bool, th: ThemeSpec, move msg: Msg) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: v.style(st_row(false, true, th)) }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "i", symbol, c_text2(th))
+        v.text("l", label, v.style(txt(f_control(), c_text(th))))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        draw_switch(mut v, "sw", on, th)
+    }
+}
+
+fn menu_line(mut v: ui.View<Msg>, key: str, th: ThemeSpec) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 9.0 }, align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v =>
+        v.rect("l", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(st_fill(c_divider(th))) })
+    }
+}
+
+/// Transparent sheet under a menu: a click anywhere else closes it.
+fn menu_catch(mut v: ui.View<Msg>) {
+    v.rect("catch", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true }) })
+    v.on_click(Msg.CloseOverlays)
+}
+
+fn draw_options_menu(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let side = live_side(s)
+    let p = pane_ref(s, side)
+    if p.tabs.len() == 0u64 {
+        return
+    }
+    let t = p.tabs[safe_tab_idx(p)]
+    let roomy = fr.stage_w >= 560.0
+    let can_inspect = fr.stage_w - INSPECTOR_W >= (if s.split_enabled { 720.0 } else { 420.0 })
+    let right: f32 = 12.0 + (if roomy { 64.0 } else { 0.0 }) + (if can_inspect { 32.0 } else { 0.0 })
+    v.stack("opt_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        menu_catch(mut v)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseOverlays)
+        v.col("opt_at", ui.Box { w: .Fill, h: .Fill, align: .End, pad: insets(0.0, TOOLBAR_H - 6.0, right, 0.0) }) { mut v =>
+            v.col("opt", ui.Box { w: .Fixed { pt: 248.0 }, h: .Hug, gap: 1.0, style: v.style(st_float(th, R_CARD, 6.0, -8.0)) }) { mut v =>
+                v.row("sort", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 4.0, align: .Center, justify: .SpaceBetween, pad: insets(4.0, 0.0, 0.0, 0.0) }) { mut v =>
+                    let by: Vec<SegItem> = [
+                        SegItem { label: "Nombre", symbol: "", tip: "" },
+                        SegItem { label: "Tamaño", symbol: "", tip: "" },
+                        SegItem { label: "Tipo", symbol: "", tip: "" },
+                    ]
+                    let now: u64 = match t.sort_by { .Name => 0u64, .Size => 1u64, .Kind => 2u64 }
+                    segments(mut v, "by", by, now, 64.0, th, { i => Msg.ChooseSort { pane: side, by: if i == 0u64 { .Name } else if i == 1u64 { .Size } else { .Kind } } })
+                    icon_btn(mut v, "dir", if t.sort_desc { "arrow.down" } else { "arrow.up" }, if t.sort_desc { "De mayor a menor" } else { "De menor a mayor" }, "", false, true, .BelowEnd, th, Msg.FlipSort { pane: side })
+                }
+                menu_line(mut v, "l1", th)
+                if t.view_mode is .Grid {
+                    switch_row(mut v, "group", "square.stack.3d.up", "Agrupar archivos por tipo", t.group_by_kind, th, Msg.ToggleGroupKind { pane: side })
+                }
+                switch_row(mut v, "hidden", "eye", "Mostrar ocultos", t.show_hidden, th, Msg.ToggleHidden { pane: side })
+                menu_line(mut v, "l2", th)
+                menu_row(mut v, "measure", "scalemass", "Medir carpetas", "", th, Msg.MeasureFolderSizes { pane: side })
+                menu_row(mut v, "tab", "plus.square.on.square", "Nueva pestaña", "⌘T", th, Msg.NewTabActive)
+                if !roomy {
+                    menu_row(mut v, "newdir", "folder.badge.plus", "Nueva carpeta", "⇧⌘N", th, Msg.StartNewFolder)
+                    menu_row(mut v, "split", "rectangle.split.2x1", if s.split_enabled { "Un solo panel" } else { "Doble panel" }, "⌘\\", th, Msg.ToggleSplitView)
+                }
+                if s.split_enabled {
+                    menu_row(mut v, "swap", "arrow.left.arrow.right", "Intercambiar paneles", "", th, Msg.SwapPanes)
+                    menu_row(mut v, "sync", "equal", "Igualar carpeta", "", th, Msg.SyncOtherPane)
+                }
+                menu_row(mut v, "look", "paintpalette", "Apariencia", "⇧⌘L", th, Msg.ToggleAppearance)
+            }
+        }
+    }
+}
+
+fn draw_appearance_menu(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let all: Vec<AppTheme> = [.Claro, .Papel, .Grafito, .Oscuro, .Medianoche, .Bosque]
+    v.stack("look_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        menu_catch(mut v)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseOverlays)
+        let at = if fr.sidebar { insets(12.0, 0.0, 0.0, 56.0) } else { insets(0.0, TOOLBAR_H - 6.0, 12.0, 0.0) }
+        v.col("look_at", ui.Box { w: .Fill, h: .Fill, align: if fr.sidebar { .Start } else { .End }, justify: if fr.sidebar { .End } else { .Start }, pad: at }) { mut v =>
+            v.col("look", ui.Box { w: .Fixed { pt: 252.0 }, h: .Hug, gap: 4.0, style: v.style(st_float(th, R_CARD, 6.0, if fr.sidebar { 8.0 } else { -8.0 })) }) { mut v =>
+                let three = tracks(3u64)
+                v.grid("themes", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, three.view_of()) { mut v =>
+                    for one in all {
+                        draw_swatch(mut v, one, one == s.theme, th)
+                    }
+                }
+                switch_row(mut v, "glass", "drop", "Liquid Glass", s.liquid_glass, th, Msg.ToggleLiquidGlass)
+                menu_line(mut v, "l", th)
+                switch_row(mut v, "art", "character", "Fondo ASCII", !(s.art is .Off), th, Msg.SetArt { art: if s.art is .Off { .Waves } else { .Off } })
+                if !(s.art is .Off) {
+                    let names: Vec<SegItem> = [
+                        SegItem { label: "Ondas", symbol: "", tip: "" },
+                        SegItem { label: "Lava", symbol: "", tip: "" },
+                        SegItem { label: "Lluvia", symbol: "", tip: "" },
+                        SegItem { label: "Dona", symbol: "", tip: "" },
+                    ]
+                    let now: u64 = match s.art { .Off => 0u64, .Waves => 0u64, .Lava => 1u64, .Rain => 2u64, .Donut => 3u64 }
+                    v.row("arts", ui.Box { w: .Fill, h: .Hug, justify: .Center, pad: insets(0.0, 2.0, 0.0, 4.0), style: v.style(st_flow()) }) { mut v =>
+                        segments(mut v, "pick", names, now, 57.0, th, { i => Msg.SetArt { art: if i == 0u64 { .Waves } else if i == 1u64 { .Lava } else if i == 2u64 { .Rain } else { .Donut } } })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_swatch(mut v: ui.View<Msg>, one: AppTheme, on: bool, th: ThemeSpec) {
+    let label = theme_label(one)
+    v.col(label, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: insets(0.0, 6.0, 0.0, 6.0), style: v.style(st_ghost(false, th)) }) { mut v =>
+        v.on_click(Msg.SetTheme { theme: one })
+        let face = v.style(ui.Style {
+            bg: .Some(theme_swatch_bg(one))
+            border: .Some(if on { c_accent(th) } else { c_divider(th) })
+            border_w: if on { 2.0 } else { 1.0 }
+            radius: R_CONTROL
+            corners: .Squircle
+            animate: true
+            transition: .Curve(motion.SNAP.enter)
+        })
+        v.stack("face", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 40.0 }, style: face }) { mut v =>
+            v.row("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: v.style(ui.Style { bg: .Some(theme_swatch_accent(one)), corners: .Circle }) })
+            }
+        }
+        v.text("l", label, v.style(txt_mid(f_caption(), if on { c_text(th) } else { c_text2(th) })))
+    }
+}
+
+// ============================================================================
+// TOAST AND SHEETS
+// ============================================================================
+
+fn draw_toast(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    // Above the status line, and above the selection bar when that one is in use.
+    let foot: f32 = STATUS_H + (if fr.inspector { 12.0 } else { 64.0 })
+    v.col("toast_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: insets(16.0, 0.0, 16.0, foot), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("toast_${s.toast_rev}", ui.Box { w: .Hug, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center, pad: insets(12.0, 0.0, if s.toast_undo { 4.0 } else { 14.0 }, 0.0), style: v.style(st_float(th, R_CARD, 0.0, 14.0)) }) { mut v =>
+            v.on_click(Msg.DismissToast)
+            if s.toast_is_err {
+                icon(mut v, "i", "exclamationmark.triangle", c_danger(th))
+            } else {
+                draw_done(mut v, "i", true, ICON_BOX, th)
+            }
+            v.text("t", fit_text(mut v, s.toast_msg, f_control(), if fr.vw < 560.0 { fr.vw - 150.0 } else { 460.0 }), v.style(txt(f_control(), c_text(th))))
+            if s.toast_undo {
+                text_btn(mut v, "undo", "Deshacer", "", .Secondary, false, th, Msg.Undo)
+            }
+        }
+    }
+}
+
+fn sheet_width(fr: Frame) -> f32 {
+    if fr.vw < 420.0 { fr.vw - 40.0 } else { 360.0 }
+}
+
+fn draw_name_sheet(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let making = s.naming is .NewFolder
+    v.col("sheet_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(st_scrim(th, 0.42)) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CancelConfirm)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.CommitName)
+        v.col("sheet", ui.Box { w: .Fixed { pt: sheet_width(fr) }, h: .Hug, gap: 16.0, style: v.style(st_float(th, R_SHEET, 20.0, 16.0)) }) { mut v =>
+            v.text("t", if making { "Nueva carpeta" } else { "Renombrar" }, v.style(txt(f_title(), c_text(th))))
+            let well = v.style(ui.Style { bg: .Some(c_control(th)), border: .Some(c_accent(th)), border_w: 1.5, radius: R_CONTROL, corners: .Squircle, pad: insets(10.0, 0.0, 10.0, 0.0) })
+            v.row("well", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, style: well }) { mut v =>
+                v.field("name", "Nombre", s.name_draft, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 24.0 }, font: .Some(f_body()), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), caret_ink: .Some(c_accent(th)), font: f_body(), color: .Some(c_text(th)) }) }, { move q => Msg.SetNameDraft { name: move q } })
+            }
+            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                text_btn(mut v, "no", "Cancelar", "", .Secondary, false, th, Msg.CancelConfirm)
+                text_btn(mut v, "yes", if making { "Crear" } else { "Renombrar" }, "", .Primary, false, th, Msg.CommitName)
+            }
+        }
+    }
+}
+
+fn confirm_words(s: AppState) -> (str, str, str, bool) {
+    match s.confirm {
+        .RemoveApp => {
+            let name = base_name(drop_ext(s.app_pick))
+            let extra: u64 = 0u64
+            let locked = false
+            for t in s.traces {
+                if t.selected && !(t.why is .App) { extra += 1u64 }
+                if t.selected && t.admin { locked = true }
+            }
+            let text = if extra > 0u64 { "La app y ${plural(extra, "resto marcado va", "restos marcados van")} a la Papelera." } else { "La app va a la Papelera." }
+            if picked_app(s) is .Some(a) && a.running { text = "$text Antes se cerrará." }
+            if locked { text = "$text macOS pedirá tu contraseña." }
+            ("¿Desinstalar $name?", text, "Desinstalar", true)
+        }
+        .TrashPaths { paths, label } => (
+            if paths.len() > 1u64 { "¿Mover ${paths.len()} elementos a la Papelera?" } else { "¿Mover a la Papelera?" },
+            if paths.len() > 1u64 { "Se pueden recuperar desde la Papelera." } else { "«${trim_display(label, 48u64)}» se puede recuperar desde la Papelera." },
+            "Mover a la Papelera",
+            true,
+        )
+        .CleanSelectedMac => {
+            let trash = false
+            for c in s.clean_categories {
+                if c.id == "trash" && c.selected && c.size_bytes > 0u64 {
+                    trash = true
+                }
+            }
+            let moved = selected_download_bytes(s)
+            let text = "Las cachés y registros marcados se borran y macOS los vuelve a crear."
+            if trash {
+                text = "$text La Papelera se vacía para siempre."
+            }
+            if moved > 0u64 {
+                text = "$text Las descargas marcadas van a la Papelera."
+            }
+            ("¿Limpiar ${fmt_bytes(selected_reclaimable_bytes(s))}?", text, "Limpiar", true)
+        }
+        .EvictICloud { path: _, label } => (
+            "¿Quitar la copia local?",
+            "«${trim_display(label, 48u64)}» sigue en iCloud y se descarga de nuevo al abrirlo.",
+            "Quitar copia",
+            false,
+        )
+        .None => ("", "", "", false)
+    }
+}
+
+fn draw_confirm(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let (title, detail, yes, danger) = confirm_words(s)
+    v.col("ask_layer", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(st_scrim(th, 0.42)) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CancelConfirm)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.ConfirmExecute)
+        v.col("ask", ui.Box { w: .Fixed { pt: sheet_width(fr) }, h: .Hug, gap: 8.0, style: v.style(st_float(th, R_SHEET, 20.0, 16.0)) }) { mut v =>
+            v.text("t", title, v.style(txt(f_title(), c_text(th))))
+            v.text_box("d", detail, .Fill, .Hug, v.style(txt(f_body(), c_text2(th))))
+            v.row("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0, justify: .End, pad: insets(0.0, 12.0, 0.0, 0.0) }) { mut v =>
+                text_btn(mut v, "no", "Cancelar", "", .Secondary, false, th, Msg.CancelConfirm)
+                text_btn(mut v, "yes", yes, "", if danger { .Danger } else { .Primary }, false, th, Msg.ConfirmExecute)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// CLEANER
+// ============================================================================
+
+fn page_width(fr: Frame) -> f32 {
+    let w = fr.stage_w - 32.0
+    if w > 760.0 { 760.0 } else { w }
+}
+
+fn page(mut v: ui.View<Msg>, key: str, fr: Frame, body: |mut ui.View<Msg>| -> ()) {
+    v.scroll(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overscroll: .Stretch, scroll_fade_top: 8u8, fade_enter: true, enter_dy: 10.0, transition: .Curve(motion.SETTLE.enter) }) }) { mut v =>
+        v.col("mid", ui.Box { w: .Fill, h: .Hug, align: .Center, pad: insets(16.0, 4.0, 16.0, 24.0) }) { mut v =>
+            v.col("page", ui.Box { w: .Fixed { pt: page_width(fr) }, h: .Hug, gap: 20.0 }) { mut v => body(mut v) }
+        }
+    }
+}
+
+fn page_title(mut v: ui.View<Msg>, text: str, th: ThemeSpec) {
+    v.row("title", ui.Box { w: .Fill, h: .Hug, pad: insets(8.0, 0.0, 0.0, 0.0) }) { mut v =>
+        v.text("t", text, v.style(txt(f_title(), c_text(th))))
+    }
+}
+
+fn section(mut v: ui.View<Msg>, key: str, label: str, note: str, th: ThemeSpec, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(st_flow()) }) { mut v =>
+        v.row("h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, pad: insets(12.0, 0.0, 12.0, 0.0) }) { mut v =>
+            v.text("l", label, v.style(txt(f_strong(), c_text(th))))
+            if !note.is_empty() {
+                v.text("n", note, v.style(txt(f_caption(), c_text3(th))))
+            }
+        }
+        v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: v.style(st_card(th)) }) { mut v => body(mut v) }
+    }
+}
+
+fn scanning(s: AppState) -> bool {
+    for c in s.clean_categories {
+        if c.pending {
+            return true
+        }
+    }
+    return false
+}
+
+fn draw_cleaner_view(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let width = page_width(fr)
+    let busy = scanning(s)
+    let running = s.clean.active
+    v.col("cleaner", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        toolbar(fr, th, mut v) { mut v =>
+            page_title(mut v, "Limpieza", th)
+            if busy {
+                ui.kit.spinner(mut v, "spin", ICON_BOX, c_text3(th))
+            }
+            icon_btn(mut v, "again", "arrow.clockwise", "Analizar de nuevo", "⌘R", false, !busy && !running, .BelowEnd, th, Msg.ScanMacCleaner)
+        }
+        page(mut v, "clean_scroll", fr) { mut v =>
+            draw_clean_hero(s, width, busy, th, mut v)
+            section(mut v, "cats", "Sistema", "", th) { mut v =>
+                let most: u64 = 1u64
+                for c in s.clean_categories {
+                    if c.size_bytes > most { most = c.size_bytes }
+                }
+                let i: u64 = 0u64
+                while i < s.clean_categories.len() {
+                    let c = s.clean_categories[i]
+                    let note = if c.denied { "Sin acceso" } else if c.pending { "" } else { rolling_bytes(mut v, c.id, c.size_bytes) }
+                    clean_row(mut v, "c_${c.id}", c.title, c.subtitle, c.symbol, "", note, ratio_f32(c.size_bytes, most), c.selected, c.pending, !running && !c.denied && c.size_bytes > 0u64, c.phase, width, th, Msg.ToggleCleanCategory { idx: i })
+                    i += 1u64
+                }
+            }
+            let blocked = false
+            for c in s.clean_categories { if c.denied { blocked = true } }
+            if blocked { draw_access_note(th, mut v) }
+            if s.heavy_downloads.len() > 0u64 {
+                section(mut v, "heavy", "Descargas grandes", "Van a la Papelera", th) { mut v =>
+                    let most = s.heavy_downloads[0u64].size_bytes
+                    let i: u64 = 0u64
+                    while i < s.heavy_downloads.len() && i < 20u64 {
+                        let d = s.heavy_downloads[i]
+                        clean_row(mut v, "d_${d.path}", d.name, "", "", d.path, fmt_bytes(d.size_bytes), ratio_f32(d.size_bytes, most), d.selected, false, !running, d.phase, width, th, Msg.ToggleHeavyDownload { idx: i })
+                        i += 1u64
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_clean_hero(s: AppState, width: f32, busy: bool, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let used = ratio_f32(s.disk.used_bytes, s.disk.total_bytes)
+    let total = total_reclaimable_bytes(s)
+    let marked = selected_reclaimable_bytes(s)
+    let run = s.clean
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center, pad: insets(12.0, 8.0, 12.0, 4.0) }) { mut v =>
+        v.stack("dial", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 96.0 } }) { mut v =>
+            if run.finished {
+                draw_done(mut v, "ok", true, 96.0, th)
+            } else if run.active {
+                let part = ratio_f32(run.at, run.steps.len())
+                draw_ring(mut v, "run", part, 0.0, 96.0, c_accent(th), c_accent(th), th)
+                v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("n", "${run.at} de ${run.steps.len()}", v.style(txt(f_strong(), c_text(th))))
+                }
+            } else {
+                draw_ring(mut v, "disk", used, ratio_f32(total, s.disk.total_bytes), 96.0, c_accent(th), c_warn(th), th)
+                v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text("n", fmt_pct_u64(s.disk.used_bytes, s.disk.total_bytes), v.style(txt(f_strong(), c_text(th))))
+                    v.text("l", "en uso", v.style(txt(f_caption(), c_text3(th))))
+                }
+            }
+        }
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let (head, sub) = if run.finished || run.active {
+                let more = if run.moved > 0u64 { "${fmt_bytes(run.moved)} en la Papelera. " } else { "" }
+                let bad = if run.failed > 0u64 { "${plural(run.failed, "elemento no se pudo", "elementos no se pudieron")} limpiar. " } else { "" }
+                let now = if run.finished { "${fmt_bytes(s.disk.free_bytes)} libres" } else if run.stopping { "Parando" } else { clean_step_name(s) }
+                ("${rolling_bytes(mut v, "freed", run.freed)} liberados", "$more$bad$now")
+            } else if busy && total == 0u64 {
+                ("Analizando", "Midiendo cachés, registros y Papelera")
+            } else {
+                ("${rolling_bytes(mut v, "total", total)} por limpiar", "${fmt_bytes(s.disk.free_bytes)} libres de ${fmt_bytes(s.disk.total_bytes)}")
+            }
+            v.text("h", head, v.style(txt(if width < 520.0 { f_title() } else { f_figure() }, c_text(th))))
+            v.text_box("s", sub, .Fill, .Hug, v.style(txt(f_control(), c_text2(th))))
+            if width < 520.0 {
+                v.row("act", ui.Box { w: .Hug, h: .Hug, pad: insets(0.0, 8.0, 0.0, 0.0) }) { mut v => clean_action(s, marked, busy, th, mut v) }
+            }
+        }
+        if width >= 520.0 {
+            clean_action(s, marked, busy, th, mut v)
+        }
+    }
+}
+
+fn clean_step_name(s: AppState) -> str {
+    if s.clean.at >= s.clean.steps.len() {
+        return "Terminando"
+    }
+    let st = s.clean.steps[s.clean.at]
+    for c in s.clean_categories {
+        if c.path == st.path { return c.title.clone() }
+    }
+    for d in s.heavy_downloads {
+        if d.path == st.path { return trim_display(d.name, 40u64) }
+    }
+    return ""
+}
+
+fn clean_action(s: AppState, marked: u64, busy: bool, th: ThemeSpec, mut v: ui.View<Msg>) {
+    if s.clean.finished {
+        text_btn(mut v, "ok", "Listo", "", .Primary, false, th, Msg.DismissClean)
+    } else if s.clean.active {
+        text_btn(mut v, "stop", "Detener", "", .Secondary, false, th, Msg.StopClean)
+    } else if marked > 0u64 {
+        text_btn(mut v, "go", "Limpiar ${fmt_bytes(marked)}", "", .Primary, false, th, Msg.AskCleanMac)
+    } else if !busy && total_reclaimable_bytes(s) > 0u64 {
+        text_btn(mut v, "all", "Marcar lo seguro", "", .Secondary, false, th, Msg.SelectAllSafeClean)
+    }
+}
+
+/// One line to clean: tick, icon, name, bar and size; its left edge shows progress while it runs.
+fn clean_row(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    detail: str,
+    symbol: str,
+    file: str,
+    size: str,
+    frac: f32,
+    on: bool,
+    pending: bool,
+    enabled: bool,
+    phase: CleanPhase,
+    width: f32,
+    th: ThemeSpec,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(if phase is .Working { c_accent_soft(th) } else { c_hover(th).with_alpha(0.0) })
+        hover_bg: .Some(if phase is .Working { c_accent_soft(th) } else if enabled { c_hover(th) } else { c_hover(th).with_alpha(0.0) })
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        enter_dy: 6.0
+        opacity: if phase is .Queued { 0.62 } else { 1.0 }
+        transition: .Curve(motion.REFLOW.enter)
+        pad: insets(8.0, 0.0, 12.0, 0.0)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, gap: 12.0, align: .Center, style: st }) { mut v =>
+        if enabled {
+            v.on_click(move msg)
+        }
+        match phase {
+            .Working => ui.kit.spinner(mut v, "mark", ICON_BOX, c_accent(th))
+            .Done => draw_done(mut v, "mark", true, ICON_BOX, th)
+            .Failed => icon(mut v, "mark", "exclamationmark.triangle", c_danger(th))
+            .Queued => draw_checkbox(mut v, "mark", true, th)
+            .Idle => if pending {
+                ui.kit.spinner(mut v, "mark", ICON_BOX, c_text3(th))
+            } else {
+                draw_checkbox(mut v, "mark", on && enabled, th)
+            }
+        }
+        if file.is_empty() {
+            v.row("i", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { mut v =>
+                icon(mut v, "g", symbol, c_text2(th))
+            }
+        } else {
+            native_icon(mut v, "i", file, NATIVE_S)
+        }
+        let bar_w: f32 = if width >= 560.0 { 96.0 } else { 0.0 }
+        let room = width - 8.0 - 20.0 - 16.0 - 20.0 - 72.0 - 52.0 - (if bar_w > 0.0 { bar_w + 12.0 } else { 0.0 })
+        v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("t", fit_text(mut v, title, f_body(), room), v.style(txt(f_body(), c_text(th))))
+            if !detail.is_empty() {
+                v.text("d", fit_text(mut v, detail, f_caption(), room), v.style(txt(f_caption(), c_text3(th))))
+            }
+        }
+        if bar_w > 0.0 {
+            draw_bar(mut v, "bar", bar_w, frac, if on || (phase is .Working) { c_accent(th) } else { c_text3(th) }, th)
+        }
+        v.text_box("s", size, .Fixed { pt: 72.0 }, .Hug, v.style(txt_end(f_control(), c_text2(th))))
+    }
+}
+
+// ============================================================================
+// ICLOUD
+// ============================================================================
+
+fn icloud_visible(s: AppState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < s.icloud_items.len() {
+        let it = s.icloud_items[i]
+        let keep = match s.icloud_filter {
+            .All => true
+            .Local => !it.is_cloud_only
+            .CloudOnly => it.is_cloud_only
+            .Large => !it.is_cloud_only && it.size_bytes >= 10_000_000u64
+        }
+        if keep { out.push(i) }
+        i += 1u64
+    }
+    return out
+}
+
+fn draw_icloud_view(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let width = page_width(fr)
+    v.col("icloud", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        toolbar(fr, th, mut v) { mut v =>
+            page_title(mut v, "iCloud Drive", th)
+            if s.icloud_loading {
+                ui.kit.spinner(mut v, "spin", ICON_BOX, c_text3(th))
+            }
+            if s.icloud_available {
+                icon_btn(mut v, "open", "folder", "Ver como carpeta", "", false, true, .Below, th, Msg.OpenDir { path: s.icloud_dir.clone() })
+            }
+            icon_btn(mut v, "again", "arrow.clockwise", "Actualizar", "⌘R", false, !s.icloud_loading, .BelowEnd, th, Msg.ScanICloud)
+        }
+        page(mut v, "cloud_scroll", fr) { mut v =>
+            if !s.icloud_scanned {
+                return
+            }
+            if !s.icloud_available {
+                v.col("off", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: insets(0.0, 72.0, 0.0, 0.0) }) { mut v =>
+                    draw_folder(mut v, "art", .Slate, "icloud.slash", 0u64, 0.0, 1.0, th)
+                    v.text("t", "iCloud Drive no está activo en este Mac", v.style(txt(f_strong(), c_text(th))))
+                }
+                return
+            }
+            let all = s.icloud_items.len()
+            v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center, pad: insets(12.0, 8.0, 12.0, 4.0) }) { mut v =>
+                v.stack("dial", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 96.0 } }) { mut v =>
+                    draw_ring(mut v, "cloud", ratio_f32(s.icloud_local_count, all), 0.0, 96.0, c_accent(th), c_accent(th), th)
+                    v.col("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.text("n", "${s.icloud_local_count} de $all", v.style(txt(f_strong(), c_text(th))))
+                        v.text("l", "en el Mac", v.style(txt(f_caption(), c_text3(th))))
+                    }
+                }
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("h", "${rolling_bytes(mut v, "local", s.icloud_local_bytes)} en este Mac", v.style(txt(if width < 520.0 { f_title() } else { f_figure() }, c_text(th))))
+                    v.text_box("s", "Quita copias locales para ganar espacio; los archivos siguen en iCloud.", .Fill, .Hug, v.style(txt(f_control(), c_text2(th))))
+                }
+            }
+            v.col("list", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let names: Vec<SegItem> = [
+                    SegItem { label: "Todo", symbol: "", tip: "" },
+                    SegItem { label: "En el Mac", symbol: "", tip: "" },
+                    SegItem { label: "Solo nube", symbol: "", tip: "" },
+                    SegItem { label: "Grandes", symbol: "", tip: "" },
+                ]
+                let now: u64 = match s.icloud_filter { .All => 0u64, .Local => 1u64, .CloudOnly => 2u64, .Large => 3u64 }
+                segments(mut v, "filter", names, now, 84.0, th, { i => Msg.SetICloudFilter { filter: if i == 0u64 { .All } else if i == 1u64 { .Local } else if i == 2u64 { .CloudOnly } else { .Large } } })
+                let idxs = icloud_visible(s)
+                let most: u64 = 1u64
+                for i in idxs {
+                    if s.icloud_items[i].size_bytes > most { most = s.icloud_items[i].size_bytes }
+                }
+                v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: v.style(st_card(th)) }) { mut v =>
+                    if idxs.len() == 0u64 {
+                        v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center }) { mut v =>
+                            v.text("t", "Nada en este filtro", v.style(txt(f_control(), c_text3(th))))
+                        }
+                    }
+                    for i in idxs {
+                        icloud_row(mut v, s, s.icloud_items[i], most, width, th)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn icloud_row(mut v: ui.View<Msg>, s: AppState, it: ICloudItem, most: u64, width: f32, th: ThemeSpec) {
+    let busy = s.evicting_path == it.path
+    let bar_w: f32 = if width >= 560.0 { 96.0 } else { 0.0 }
+    v.row("ic_${it.path}", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center, style: v.style(ui.Style {
+        hover_bg: .Some(c_hover(th))
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        enter_dy: 6.0
+        transition: .Curve(motion.REFLOW.enter)
+        pad: insets(8.0, 0.0, 4.0, 0.0)
+    }) }) { mut v =>
+        v.on_click(if it.is_dir { Msg.OpenDir { path: it.path.clone() } } else { Msg.ShowInPane { path: it.path.clone() } })
+        native_icon(mut v, "i", it.path.clone(), NATIVE_S)
+        let room = width - 8.0 - 12.0 - 20.0 - 72.0 - 28.0 - 36.0 - (if bar_w > 0.0 { bar_w + 12.0 } else { 0.0 })
+        v.text("n", fit_text(mut v, it.display_name, f_body(), room), v.style(txt(f_body(), c_text(th))))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        if bar_w > 0.0 {
+            draw_bar(mut v, "bar", bar_w, if it.is_cloud_only { 0.0 } else { ratio_f32(it.size_bytes, most) }, c_accent(th), th)
+        }
+        v.text_box("s", if it.is_cloud_only { "Solo nube" } else { fmt_bytes(it.size_bytes) }, .Fixed { pt: 72.0 }, .Hug, v.style(txt_end(f_control(), c_text2(th))))
+        if busy {
+            v.row("wait", ui.Box { w: .Fixed { pt: CONTROL_H }, h: .Fixed { pt: CONTROL_H }, align: .Center, justify: .Center }) { mut v =>
+                ui.kit.spinner(mut v, "spin", ICON_BOX, c_accent(th))
+            }
+        } else if it.is_cloud_only {
+            v.row("in_cloud", ui.Box { w: .Fixed { pt: CONTROL_H }, h: .Fixed { pt: CONTROL_H }, align: .Center, justify: .Center, style: v.style(ui.Style { fade_enter: true, enter_dy: 6.0 }) }) { mut v =>
+                icon(mut v, "i", "icloud", c_text3(th))
+            }
+        } else {
+            icon_btn(mut v, "evict", "xmark.icloud", "Quitar copia local", "", false, s.evicting_path.is_empty(), .BelowEnd, th, Msg.AskEvictICloud { path: it.path.clone(), label: it.display_name.clone() })
+        }
+    }
+}

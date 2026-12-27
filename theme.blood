@@ -1,0 +1,295 @@
+namespace velo
+
+// Design system. One size for every icon, one height for every control, five text sizes, three radii.
+// Surfaces and text are neutral; the accent marks selection and the main action only.
+// Glass is reserved for what floats: menus, sheets, the selection bar, toasts and tooltips.
+
+pub fn theme_spec(s: AppState) -> ThemeSpec {
+    ThemeSpec { theme: s.theme, glass: s.liquid_glass }
+}
+
+pub fn is_dark(th: ThemeSpec) -> bool {
+    theme_is_dark(th.theme)
+}
+
+// ============================================================================
+// METRICS (points)
+// ============================================================================
+
+pub const ICON_BOX: f32 = 16.0
+pub const ICON_PT: f32 = 13.0
+pub const CONTROL_H: f32 = 28.0
+pub const ROW_H: f32 = 28.0
+pub const TOOLBAR_H: f32 = 52.0
+pub const STATUS_H: f32 = 24.0
+pub const R_CONTROL: f32 = 8.0
+pub const R_CARD: f32 = 12.0
+pub const R_SHEET: f32 = 16.0
+pub const SIDEBAR_W: f32 = 200.0
+pub const INSPECTOR_W: f32 = 240.0
+// Room for the close, minimise and zoom buttons when the sidebar is hidden.
+pub const TRAFFIC_W: f32 = 84.0
+pub const TILE_W: f32 = 124.0
+
+// ============================================================================
+// COLOR
+// ============================================================================
+
+priv fn tone(theme: AppTheme, claro: u32, papel: u32, oscuro: u32, medianoche: u32, grafito: u32, bosque: u32) -> ui.Color {
+    let hex = match theme {
+        .Claro => claro
+        .Papel => papel
+        .Oscuro => oscuro
+        .Medianoche => medianoche
+        .Grafito => grafito
+        .Bosque => bosque
+    }
+    return ui.Color.from_rgb(hex, 1.0)
+}
+
+// Alphas blend in linear light: a dark theme needs far less white than a light one needs black.
+priv fn ink(th: ThemeSpec, dark_a: f32, light_a: f32) -> ui.Color {
+    if is_dark(th) {
+        ui.Color.srgb(255u8, 255u8, 255u8, dark_a)
+    } else {
+        ui.Color.srgb(0u8, 0u8, 0u8, light_a)
+    }
+}
+
+pub fn theme_swatch_bg(theme: AppTheme) -> ui.Color {
+    tone(theme, 0xFFFFFFu32, 0xF7F4EDu32, 0x161616u32, 0x10141Cu32, 0x232325u32, 0x121815u32)
+}
+
+pub fn theme_swatch_accent(theme: AppTheme) -> ui.Color {
+    tone(theme, 0x0070C9u32, 0xA34E07u32, 0x4DB5FFu32, 0x7AA7FFu32, 0xD4D4D8u32, 0x3CCB93u32)
+}
+
+/// The stage where files live.
+pub fn c_canvas(th: ThemeSpec) -> ui.Color {
+    theme_swatch_bg(th.theme)
+}
+
+/// Sidebar colour for headless captures; on screen macOS paints its own material there.
+pub fn c_sidebar(th: ThemeSpec) -> ui.Color {
+    tone(th.theme, 0xF2F2F4u32, 0xEFEBE2u32, 0x1F1F20u32, 0x181D27u32, 0x2C2C2Eu32, 0x1A211Eu32)
+}
+
+/// Grouped content on the stage: cards, wells.
+pub fn c_surface(th: ThemeSpec) -> ui.Color {
+    tone(th.theme, 0xF5F5F7u32, 0xEFEBE2u32, 0x202021u32, 0x1A202Bu32, 0x2E2E30u32, 0x1C2420u32)
+}
+
+/// Menus, sheets and anything above the content.
+pub fn c_elevated(th: ThemeSpec) -> ui.Color {
+    tone(th.theme, 0xFFFFFFu32, 0xFFFDF8u32, 0x2A2A2Bu32, 0x232A37u32, 0x38383Au32, 0x252E2Au32)
+}
+
+pub fn c_hover(th: ThemeSpec) -> ui.Color { ink(th, 0.012, 0.09) }
+pub fn c_active(th: ThemeSpec) -> ui.Color { ink(th, 0.030, 0.17) }
+pub fn c_pressed(th: ThemeSpec) -> ui.Color { ink(th, 0.050, 0.26) }
+pub fn c_control(th: ThemeSpec) -> ui.Color { ink(th, 0.018, 0.12) }
+pub fn c_track(th: ThemeSpec) -> ui.Color { ink(th, 0.040, 0.20) }
+pub fn c_divider(th: ThemeSpec) -> ui.Color { ink(th, 0.020, 0.18) }
+
+pub fn c_text(th: ThemeSpec) -> ui.Color {
+    if is_dark(th) { ui.Color.from_rgb(0xF2F2F3u32, 1.0) } else { ui.Color.from_rgb(0x1D1D1Fu32, 1.0) }
+}
+
+pub fn c_text2(th: ThemeSpec) -> ui.Color {
+    if is_dark(th) { ui.Color.from_rgb(0xBDBDC2u32, 1.0) } else { ui.Color.from_rgb(0x515156u32, 1.0) }
+}
+
+pub fn c_text3(th: ThemeSpec) -> ui.Color {
+    if is_dark(th) { ui.Color.from_rgb(0x9A9AA0u32, 1.0) } else { ui.Color.from_rgb(0x68686Eu32, 1.0) }
+}
+
+pub fn c_accent(th: ThemeSpec) -> ui.Color {
+    theme_swatch_accent(th.theme)
+}
+
+pub fn c_on_accent(th: ThemeSpec) -> ui.Color {
+    if is_dark(th) { ui.Color.from_rgb(0x0B0B0Cu32, 1.0) } else { ui.Color.from_rgb(0xFFFFFFu32, 1.0) }
+}
+
+pub fn c_accent_soft(th: ThemeSpec) -> ui.Color {
+    c_accent(th).with_alpha(if is_dark(th) { 0.09 } else { 0.22 })
+}
+
+pub fn c_good(th: ThemeSpec) -> ui.Color {
+    if is_dark(th) { ui.Color.from_rgb(0x3DD68Cu32, 1.0) } else { ui.Color.from_rgb(0x14804Au32, 1.0) }
+}
+
+pub fn c_warn(th: ThemeSpec) -> ui.Color {
+    if is_dark(th) { ui.Color.from_rgb(0xF5B041u32, 1.0) } else { ui.Color.from_rgb(0xC77700u32, 1.0) }
+}
+
+pub fn c_danger(th: ThemeSpec) -> ui.Color {
+    if is_dark(th) { ui.Color.from_rgb(0xFF6961u32, 1.0) } else { ui.Color.from_rgb(0xC9252Du32, 1.0) }
+}
+
+// ============================================================================
+// TYPE: 24 figure, 17 title, 13 body, 12 control, 11 caption
+// ============================================================================
+
+priv fn face(f: u8, pt: f32, track: f32) -> ui.Font {
+    ui.Font { face: f, explicit_face: true, size_pt: pt, letter_spacing: track, tabular_digits: true }
+}
+
+pub fn f_figure() -> ui.Font { face(ui.FACE_SEMIBOLD, 24.0, -0.4) }
+pub fn f_title() -> ui.Font { face(ui.FACE_SEMIBOLD, 17.0, -0.2) }
+pub fn f_strong() -> ui.Font { face(ui.FACE_SEMIBOLD, 13.0, -0.08) }
+pub fn f_body() -> ui.Font { face(ui.FACE_REGULAR, 13.0, -0.08) }
+pub fn f_control() -> ui.Font { face(ui.FACE_MEDIUM, 12.0, -0.06) }
+pub fn f_caption() -> ui.Font { face(ui.FACE_REGULAR, 11.0, 0.0) }
+pub fn f_caption_strong() -> ui.Font { face(ui.FACE_MEDIUM, 11.0, 0.0) }
+pub fn f_code() -> ui.Font { face(ui.FACE_MONO, 11.0, 0.0) }
+
+// Text never animates on its own: it travels with the control that holds it.
+pub fn txt(font: ui.Font, color: ui.Color) -> ui.Style {
+    ui.Style { font: font, color: .Some(color) }
+}
+
+pub fn txt_mid(font: ui.Font, color: ui.Color) -> ui.Style {
+    ui.Style { font: font, color: .Some(color), text_align: .Some(.Center) }
+}
+
+pub fn txt_end(font: ui.Font, color: ui.Color) -> ui.Style {
+    ui.Style { font: font, color: .Some(color), text_align: .Some(.Right) }
+}
+
+// ============================================================================
+// SURFACES
+// ============================================================================
+
+pub fn insets(left: f32, top: f32, right: f32, bottom: f32) -> ui.Insets {
+    ui.Insets { left: left, top: top, right: right, bottom: bottom, specified: true }
+}
+
+pub fn st_fill(color: ui.Color) -> ui.Style {
+    ui.Style { bg: .Some(color) }
+}
+
+/// Page content arriving after a change of place.
+pub fn st_arrive() -> ui.Style {
+    ui.Style { fade_enter: true, enter_dy: 8.0, transition: .Curve(motion.SETTLE.enter) }
+}
+
+/// A layout node whose siblings slide into place when it appears, moves or goes.
+pub fn st_flow() -> ui.Style {
+    ui.Style { animate: true, fade_enter: true, fade_exit: true, enter_dy: 6.0, transition: .Curve(motion.REFLOW.enter) }
+}
+
+pub fn st_card(th: ThemeSpec) -> ui.Style {
+    ui.Style {
+        bg: .Some(c_surface(th))
+        radius: R_CARD
+        corners: .Squircle
+        animate: true
+        transition: .Curve(motion.REFLOW.enter)
+        pad: ui.Insets.all(4.0)
+    }
+}
+
+/// Every floating surface: menus, sheets, the selection bar, toasts.
+pub fn st_float(th: ThemeSpec, radius: f32, pad: f32, enter_dy: f32) -> ui.Style {
+    let dark = is_dark(th)
+    ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(c_elevated(th).with_alpha(if th.glass { if dark { 0.90 } else { 0.88 } } else { 1.0 }))
+        border: .Some(if dark { ui.Color.srgb(255u8, 255u8, 255u8, 0.05) } else { ui.Color.srgb(0u8, 0u8, 0u8, 0.20) })
+        border_w: 0.5
+        radius: radius
+        corners: .Squircle
+        glass: if th.glass { .Surface } else { .Flat }
+        frost: if th.glass { 0.92 } else { 0.0 }
+        glass_rim: if th.glass {
+            .Some(ui.GlassRim {
+                width: 0.5
+                glow_spread: 4.0
+                glow: 0.006
+                prism: 0.02
+                sheen: if dark { 0.26 } else { 0.62 }
+                corner: 0.28
+                wash: 0.012
+            })
+        } else {
+            .None
+        }
+        shadow_blur: 22.0
+        shadow_dy: 8.0
+        shadow_alpha: if dark { 0.42 } else { 0.15 }
+        fade_enter: true
+        fade_exit: true
+        group_opacity: true
+        enter_dy: enter_dy
+        animate: true
+        transition: .Curve(motion.GLIDE.enter)
+        pad: ui.Insets.all(pad)
+    }
+}
+
+pub fn st_scrim(th: ThemeSpec, alpha: f32) -> ui.Style {
+    ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if is_dark(th) { alpha * 1.4 } else { alpha }))
+        fade_enter: true
+        fade_exit: true
+    }
+}
+
+// ============================================================================
+// CONTROLS
+// ============================================================================
+
+pub fn st_ghost(active: bool, th: ThemeSpec) -> ui.Style {
+    ui.Style {
+        bg: .Some(if active { c_active(th) } else { c_hover(th).with_alpha(0.0) })
+        hover_bg: .Some(if active { c_pressed(th) } else { c_hover(th) })
+        pressed_bg: .Some(c_pressed(th))
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        transition: .Curve(motion.SNAP.enter)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum BtnKind {
+    Primary
+    Secondary
+    Danger
+}
+
+pub fn st_button(kind: BtnKind, th: ThemeSpec) -> ui.Style {
+    let (bg, hover, press) = match kind {
+        .Primary => (c_accent(th), c_accent(th).with_alpha(0.88), c_accent(th).with_alpha(0.76))
+        .Secondary => (c_control(th), c_active(th), c_pressed(th))
+        .Danger => (c_danger(th), c_danger(th).with_alpha(0.88), c_danger(th).with_alpha(0.76))
+    }
+    ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(press)
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        transition: .Curve(motion.SNAP.enter)
+        pad: insets(12.0, 0.0, 12.0, 0.0)
+    }
+}
+
+pub fn st_row(selected: bool, focused: bool, th: ThemeSpec) -> ui.Style {
+    let sel = if focused { c_accent_soft(th) } else { c_active(th) }
+    ui.Style {
+        bg: .Some(if selected { sel } else { c_hover(th).with_alpha(0.0) })
+        hover_bg: .Some(if selected { sel } else { c_hover(th) })
+        pressed_bg: .Some(if selected { sel } else { c_active(th) })
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        transition: .Curve(motion.SNAP.enter)
+        pad: insets(8.0, 0.0, 8.0, 0.0)
+    }
+}

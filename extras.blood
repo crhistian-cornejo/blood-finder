@@ -1,0 +1,672 @@
+namespace velo
+
+// The right-click menu, the information sheet, running work, the welcome, the shortcuts and the tips.
+
+// ============================================================================
+// RIGHT-CLICK MENU
+// ============================================================================
+
+const MENU_W: f32 = 244.0
+const FLY_W: f32 = 232.0
+const MENU_STEP: f32 = 29.0
+const MENU_GAP: f32 = 10.0
+
+/// Heights from the top of the menu: the paths row, the compress row, and the whole menu.
+fn menu_marks(items: Vec<FileEntry>, on_entry: bool) -> (f32, f32, f32) {
+    if !on_entry { return (0.0, 0.0, 6.0 * MENU_STEP + MENU_GAP + 12.0) }
+    let one = items.len() == 1u64
+    let unzip = false
+    for e in items { if can_extract(e) { unzip = true } }
+    let top: f32 = if !one { 1.0 } else if items[0u64].is_dir { 5.0 } else { 4.0 }
+    let paths = 6.0 + (top + 2.0) * MENU_STEP + MENU_GAP
+    let pack = paths + (if one { 2.0 } else { 1.0 }) * MENU_STEP + MENU_GAP + (if unzip { MENU_STEP } else { 0.0 })
+    return (paths, pack, pack + 2.0 * MENU_STEP + MENU_GAP + 6.0)
+}
+
+/// Opens where the pointer is and always fits inside the window. Resting on a row with an arrow
+/// unfolds its panel at the side, like any menu of the system.
+fn draw_context_menu(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let m = s.menu
+    let items = picked_here(s)
+    let (paths_y, pack_y, tall) = menu_marks(items, m.on_entry)
+    let x0 = if m.x + MENU_W + 8.0 > fr.vw { fr.vw - MENU_W - 8.0 } else { m.x }
+    let y0 = if m.y + tall + 8.0 > fr.vh { fr.vh - tall - 8.0 } else { m.y }
+    let x = if x0 < 8.0 { 8.0 } else { x0 }
+    let y = if y0 < 8.0 { 8.0 } else { y0 }
+    v.stack("ctx_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+        menu_catch(mut v)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseOverlays)
+        v.col("ctx_at", ui.Box { w: .Fill, h: .Fill, pad: insets(x, y, 0.0, 0.0) }) { mut v =>
+            v.col("ctx", ui.Box { w: .Fixed { pt: MENU_W }, h: .Hug, gap: 1.0, style: v.style(st_float(th, R_CARD, 6.0, -6.0)) }) { mut v =>
+                if m.on_entry { menu_entry(s, items, th, mut v) } else { menu_here(s, th, mut v) }
+            }
+        }
+        if m.on_entry && !(m.page is .Main) {
+            let fly_h = 5.0 * MENU_STEP + 12.0
+            // To the right when it fits, otherwise to the left; the first row lines up with its parent.
+            let right = x + MENU_W + FLY_W + 4.0 <= fr.vw
+            let fx = if right { x + MENU_W - 4.0 } else if x - FLY_W + 4.0 >= 4.0 { x - FLY_W + 4.0 } else { 4.0 }
+            let want = y + (if m.page is .Paths { paths_y } else { pack_y }) - 6.0
+            let fy = if want + fly_h + 8.0 > fr.vh { fr.vh - fly_h - 8.0 } else { want }
+            v.col("fly_at", ui.Box { w: .Fill, h: .Fill, pad: insets(fx, fy, 0.0, 0.0) }) { mut v =>
+                let page = m.page
+                v.col(if page is .Paths { "fly_paths" } else { "fly_pack" }, ui.Box { w: .Fixed { pt: FLY_W }, h: .Hug, gap: 1.0, style: v.style(st_float(th, R_CARD, 6.0, -4.0)) }) { mut v =>
+                    if page is .Paths {
+                        menu_row(mut v, "path", "link", "Ruta completa", "⇧⌘C", th, Msg.CopyPaths { style: 0u64 })
+                        menu_row(mut v, "name", "textformat", "Nombre", "", th, Msg.CopyPaths { style: 1u64 })
+                        menu_row(mut v, "shell", "terminal", "Ruta para Terminal", "", th, Msg.CopyPaths { style: 2u64 })
+                        menu_row(mut v, "url", "globe", "Enlace file://", "", th, Msg.CopyPaths { style: 3u64 })
+                        menu_row(mut v, "dir", "folder", "Carpeta que lo contiene", "", th, Msg.CopyPaths { style: 4u64 })
+                    } else {
+                        menu_row(mut v, "zip", "archivebox", "ZIP", "Abre en todo", th, Msg.Compress { format: "zip" })
+                        menu_row(mut v, "7z", "archivebox", "7Z", "Más pequeño", th, Msg.Compress { format: "7z" })
+                        menu_row(mut v, "gz", "archivebox", "TAR.GZ", "Rápido", th, Msg.Compress { format: "tar.gz" })
+                        menu_row(mut v, "xz", "archivebox", "TAR.XZ", "Muy pequeño", th, Msg.Compress { format: "tar.xz" })
+                        menu_row(mut v, "rar", "archivebox", "RAR", if s.has_rar { "" } else { "Falta RARLAB" }, th, Msg.Compress { format: "rar" })
+                    }
+                }
+                v.on_input({ move ev => aim_input(ev, m.aim, page) })
+            }
+        }
+    }
+}
+
+/// The pointer passing over a row says which panel it wants; repeated moves say nothing new.
+fn aim_input(ev: ui.InputEvent, now: MenuPage, page: MenuPage) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Move => if now != page { .Send(Msg.MenuAim { page: page }) } else { .Pass }
+        _ => .Pass
+    }
+}
+
+/// A row that unfolds a panel. It stays lit while its panel is open; a click opens it at once.
+fn menu_more(mut v: ui.View<Msg>, key: str, symbol: str, label: str, open: bool, aim: MenuPage, th: ThemeSpec, page: MenuPage) {
+    let st = st_row(false, true, th)
+    if open { st.bg = .Some(c_hover(th)) }
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: v.style(st) }) { mut v =>
+        v.on_click(Msg.MenuGo { page: page })
+        icon(mut v, "i", symbol, c_text2(th))
+        v.text("l", label, v.style(txt(f_control(), c_text(th))))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        draw_chevron(mut v, "c", 0.0, c_text3(th))
+    }
+    v.on_input({ move ev => aim_input(ev, aim, page) })
+}
+
+/// Plain rows live in groups; passing over any of them folds the open panel.
+fn menu_part(mut v: ui.View<Msg>, key: str, aim: MenuPage, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v => body(mut v) }
+    v.on_input({ move ev => aim_input(ev, aim, .Main) })
+}
+
+fn menu_entry(s: AppState, items: Vec<FileEntry>, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let side = live_side(s)
+    let m = s.menu
+    let one = items.len() == 1u64
+    let unzip = false
+    for e in items { if can_extract(e) { unzip = true } }
+    menu_part(mut v, "p1", m.aim) { mut v =>
+        if one {
+            let e = items[0u64]
+            menu_row(mut v, "open", "arrow.up.forward.square", "Abrir", "⌘↓", th, Msg.OpenActive)
+            menu_row(mut v, "look", "eye", "Vista rápida", "Espacio", th, Msg.QuickLook)
+            menu_row(mut v, "info", "info.circle", "Más información", "⌥⌘I", th, Msg.ShowInfo { open: true })
+            if is_app_bundle(e.name, e.is_dir) {
+                menu_row(mut v, "off", "app.badge.checkmark", "Desinstalar con sus restos", "", th, Msg.UninstallActive)
+            } else if e.is_dir {
+                menu_row(mut v, "tab", "plus.square.on.square", "Abrir en otra pestaña", "", th, Msg.OpenInNewTab { pane: side, path: e.path.clone() })
+            }
+            menu_row(mut v, "finder", "macwindow", "Mostrar en Finder", "", th, Msg.RevealPath { path: e.path.clone() })
+        } else {
+            v.row("many", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v =>
+                v.text("t", "${items.len()} elementos", v.style(txt(f_strong(), c_text(th))))
+            }
+        }
+        menu_line(mut v, "l1", th)
+        menu_row(mut v, "copy", "doc.on.doc", "Copiar", "⌘C", th, Msg.CopyFiles)
+        menu_row(mut v, "dup", "plus.rectangle.on.rectangle", "Duplicar", "⌘D", th, Msg.Duplicate)
+    }
+    menu_more(mut v, "paths", "link", "Copiar ruta o nombre", m.page is .Paths, m.aim, th, .Paths)
+    menu_part(mut v, "p2", m.aim) { mut v =>
+        if one { menu_row(mut v, "name", "pencil", "Renombrar", "", th, Msg.StartRename) }
+        menu_line(mut v, "l2", th)
+        if unzip { menu_row(mut v, "unzip", "arrow.up.bin", "Descomprimir aquí", "", th, Msg.ExtractActive) }
+    }
+    menu_more(mut v, "pack", "archivebox", "Comprimir", m.page is .Pack, m.aim, th, .Pack)
+    menu_part(mut v, "p3", m.aim) { mut v =>
+        menu_line(mut v, "l3", th)
+        menu_row(mut v, "trash", "trash", "Mover a la Papelera", "⌘⌫", th, Msg.AskTrashActive)
+    }
+}
+
+fn menu_here(s: AppState, th: ThemeSpec, mut v: ui.View<Msg>) {
+    menu_row(mut v, "new", "folder.badge.plus", "Nueva carpeta", "⇧⌘N", th, Msg.StartNewFolder)
+    menu_row(mut v, "paste", "doc.on.clipboard", if s.cut.len() > 0u64 { "Mover aquí" } else { "Pegar" }, "⌘V", th, Msg.PasteFiles)
+    menu_row(mut v, "all", "checkmark.circle", "Seleccionar todo", "⌘A", th, Msg.SelectAll)
+    menu_line(mut v, "l1", th)
+    menu_row(mut v, "path", "link", "Copiar ruta de la carpeta", "⇧⌘C", th, Msg.CopyPaths { style: 0u64 })
+    menu_row(mut v, "term", "terminal", "Abrir en Terminal", "", th, Msg.OpenTerminal)
+    menu_row(mut v, "measure", "scalemass", "Medir carpetas", "", th, Msg.MeasureFolderSizes { pane: live_side(s) })
+}
+
+// ============================================================================
+// INFORMATION
+// ============================================================================
+
+fn clock_text(raw: str) -> str {
+    let secs = std.num.parse_f64(raw) catch { std.Malformed { .. } => 0.0 }
+    let all = secs.to_u64()
+    let m = all / 60u64
+    let sec = all % 60u64
+    return if sec < 10u64 { "$m:0$sec" } else { "$m:$sec" }
+}
+
+/// Facts in plain words. The short list goes in the side panel; the sheet shows them all.
+fn info_facts(s: AppState, all: bool) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let w = info_value(s, "PixelWidth")
+    let h = info_value(s, "PixelHeight")
+    if !w.is_empty() && !h.is_empty() { out.push(("Medidas", "$w × $h")) }
+    let d = info_value(s, "DurationSeconds")
+    if !d.is_empty() { out.push(("Duración", clock_text(d))) }
+    let pairs: Vec<(str, str, bool)> = [
+        ("NumberOfPages", "Páginas", true),
+        ("Version", "Versión", true),
+        ("arch", "Procesador", true),
+        ("bundle", "Identificador", false),
+        ("modified", "Modificado", true),
+        ("created", "Creado", true),
+        ("opened", "Abierto", false),
+        ("from", "Descargado de", true),
+        ("link", "Enlace a", true),
+        ("owner", "Dueño", false),
+        ("mode", "Permisos", false),
+    ]
+    for p in pairs {
+        let val = info_value(s, p.0)
+        if !val.is_empty() && (all || p.2) { out.push((p.1.clone(), val)) }
+    }
+    return out
+}
+
+/// A fact whose value is copied with one click.
+fn copy_fact(mut v: ui.View<Msg>, key: str, label: str, value: str, room: f32, th: ThemeSpec) {
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: v.style(st_row(false, true, th)) }) { mut v =>
+        v.on_click(Msg.CopyText { text: value.clone(), note: "$label: copiado" })
+        let over = v.hover_within(v.scope_id())
+        v.text_box("l", label, .Fixed { pt: 96.0 }, .Hug, v.style(txt(f_control(), c_text3(th))))
+        v.text("v", fit_text(mut v, value, f_control(), room), v.style(txt(f_control(), c_text(th))))
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+        if over {
+            v.row("c", ui.Box { w: .Hug, h: .Hug, style: v.style(ui.Style { fade_enter: true, transition: .Curve(motion.SWIFT.enter) }) }) { mut v =>
+                icon(mut v, "i", "doc.on.doc", c_text3(th))
+            }
+        }
+    }
+}
+
+fn draw_info_sheet(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let items = picked_here(s)
+    if items.len() == 0u64 { return }
+    let e = items[0u64]
+    let many = items.len() > 1u64
+    let w: f32 = if fr.vw < 460.0 { fr.vw - 32.0 } else { 420.0 }
+    let room = w - 32.0 - 16.0 - 96.0 - 8.0 - 28.0
+    v.stack("info_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(st_scrim(th, 0.42)) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ShowInfo { open: false })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.ShowInfo { open: false })
+        v.col("info_at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("info", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 12.0, style: v.style(st_float(th, R_SHEET, 16.0, 16.0)) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    native_icon(mut v, "i", e.path.clone(), NATIVE_M)
+                    v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("n", if many { "${items.len()} elementos" } else { fit_text(mut v, pretty_name(e.name, e.is_dir), f_title(), w - 130.0) }, v.style(txt(f_title(), c_text(th))))
+                        let sum: u64 = 0u64
+                        for x in items { sum += x.size_bytes }
+                        v.text("k", if sum > 0u64 { fmt_bytes(sum) } else { entry_caption(e) }, v.style(txt(f_control(), c_text2(th))))
+                    }
+                    icon_btn(mut v, "x", "xmark", "Cerrar", "esc", false, true, .BelowEnd, th, Msg.ShowInfo { open: false })
+                }
+                v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: v.style(st_card(th)) }) { mut v =>
+                    if many {
+                        let i: u64 = 0u64
+                        while i < items.len() && i < 8u64 {
+                            copy_fact(mut v, "m$i", fmt_bytes(items[i].size_bytes), items[i].name, room, th)
+                            i += 1u64
+                        }
+                    } else {
+                        copy_fact(mut v, "kind", "Clase", if info_value(s, "Kind").is_empty() { category_label(e.category, e.ext) } else { info_value(s, "Kind") }, room, th)
+                        copy_fact(mut v, "where", "Ruta", e.path, room, th)
+                        for f in info_facts(s, true) { copy_fact(mut v, f.0, f.0, f.1, room, th) }
+                        if !e.is_dir {
+                            if s.info.hash.is_empty() {
+                                v.row("hash", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: 8.0, align: .Center, style: v.style(st_row(false, true, th)) }) { mut v =>
+                                    v.on_click(Msg.MakeHash)
+                                    v.text_box("l", "SHA-256", .Fixed { pt: 96.0 }, .Hug, v.style(txt(f_control(), c_text3(th))))
+                                    if s.info.hashing {
+                                        ui.kit.spinner(mut v, "s", 12.0, c_text3(th))
+                                    } else {
+                                        v.text("v", "Calcular", v.style(txt(f_control(), c_accent(th))))
+                                    }
+                                }
+                            } else {
+                                copy_fact(mut v, "hash_v", "SHA-256", s.info.hash, room, th)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_group_details(s: AppState, t: FolderTab, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let items = picked_entries(t)
+    let sum: u64 = 0u64
+    for e in items { sum += e.size_bytes }
+    v.col("many", ui.Box { w: .Fill, h: .Hug, gap: 16.0, pad: insets(16.0, 12.0, 16.0, 16.0), style: v.style(st_arrive()) }) { mut v =>
+        v.stack("pile", ui.Box { w: .Fill, h: .Fixed { pt: 112.0 } }) { mut v =>
+            // Up to three of them fanned out, the way Finder drags a group.
+            let n: u64 = if items.len() > 3u64 { 3u64 } else { items.len() }
+            let i = n
+            while i > 0u64 {
+                i -= 1u64
+                let off = (i.to_f32() - (n - 1u64).to_f32() * 0.5) * 34.0
+                v.row_at("p", i, ui.Box { w: .Fill, h: .Fill, align: .Center, pad: insets(66.0 + off, 0.0, 0.0, 0.0) }) { mut v =>
+                    native_icon(mut v, "i", items[i].path.clone(), NATIVE_L)
+                }
+            }
+        }
+        v.col("who", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.text("n", "${items.len()} elementos", v.style(txt_mid(f_strong(), c_text(th))))
+            v.text("s", rolling_bytes(mut v, "many", sum), v.style(txt_mid(f_caption(), c_text3(th))))
+        }
+        v.col("acts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            text_btn(mut v, "zip", "Comprimir en ZIP", "", .Primary, true, th, Msg.Compress { format: "zip" })
+            v.row("more", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween }) { mut v =>
+                icon_btn(mut v, "copy", "doc.on.doc", "Copiar", "⌘C", false, true, .Below, th, Msg.CopyFiles)
+                icon_btn(mut v, "dup", "plus.rectangle.on.rectangle", "Duplicar", "⌘D", false, true, .Below, th, Msg.Duplicate)
+                icon_btn(mut v, "path", "link", "Copiar rutas", "⇧⌘C", false, true, .Below, th, Msg.CopyPaths { style: 0u64 })
+                icon_btn(mut v, "info", "info.circle", "Más información", "⌥⌘I", false, true, .Below, th, Msg.ShowInfo { open: true })
+                icon_btn(mut v, "trash", "trash", "Mover a la Papelera", "⌘⌫", false, true, .BelowEnd, th, Msg.AskTrashActive)
+            }
+        }
+    }
+    let _ = s
+}
+
+// ============================================================================
+// WORK IN PROGRESS
+// ============================================================================
+
+/// One line per copy, archive or extraction, stacked at the bottom right, each with its own stop.
+fn draw_activity(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let any = false
+    for j in s.jobs {
+        if (j.kind is .Compress || j.kind is .Extract || j.kind is .Transfer) && j.ticks > 2u64 { any = true }
+    }
+    if !any { return }
+    v.col("act_layer", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, gap: 8.0, pad: insets(12.0, 0.0, 12.0, STATUS_H + 12.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        for j in s.jobs {
+            if !(j.kind is .Compress || j.kind is .Extract || j.kind is .Transfer) || j.ticks <= 2u64 { continue }
+            let (verb, note) = if j.kind is .Compress {
+                ("Comprimiendo", if j.bytes > 0u64 { rolling_bytes(mut v, "job${j.id}", j.bytes) } else { "Preparando" })
+            } else if j.kind is .Extract {
+                ("Descomprimiendo", "")
+            } else {
+                (if j.args[0u64] == "move" { "Moviendo" } else { "Copiando" }, "")
+            }
+            v.row("job_${j.id}", ui.Box { w: .Fixed { pt: if fr.vw < 600.0 { 260.0 } else { 300.0 } }, h: .Fixed { pt: 48.0 }, gap: 10.0, align: .Center, pad: insets(14.0, 0.0, 10.0, 0.0), style: v.style(st_float(th, R_CARD, 0.0, 14.0)) }) { mut v =>
+                ui.kit.spinner(mut v, "s", ICON_BOX, c_accent(th))
+                v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("l", fit_text(mut v, j.label, f_control(), 196.0), v.style(txt(f_control(), c_text(th))))
+                    v.text("n", if note.is_empty() { verb } else { "$verb, $note" }, v.style(txt(f_caption(), c_text3(th))))
+                }
+                if !(j.kind is .Transfer) {
+                    icon_btn(mut v, "x", "xmark", "Cancelar", "", false, true, .Above, th, Msg.CancelJob { id: j.id })
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// WELCOME
+// ============================================================================
+
+const CARDS: u64 = 5u64
+
+fn draw_welcome(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let at = if s.welcome_at < CARDS { s.welcome_at } else { CARDS - 1u64 }
+    let last = at + 1u64 == CARDS
+    let w: f32 = if fr.vw < 560.0 { fr.vw - 40.0 } else { 480.0 }
+    let art_h: f32 = if fr.vh < 540.0 { 130.0 } else { 196.0 }
+    let (title, text, art) = match at {
+        0u64 => ("Hola, soy Blood Finder", "Tus archivos, la limpieza del Mac y tus apps en una sola ventana.", Art.Lava)
+        1u64 => ("Haz clic derecho en todo", "Copia rutas, comprime, descomprime ZIP, RAR o 7Z, duplica y mira los detalles. Espacio abre la vista rápida.", Art.Waves)
+        2u64 => ("Desinstala sin dejar rastro", "Busco cachés, preferencias y datos de cada app. Tú ves la lista antes, y todo va a la Papelera.", Art.Rain)
+        3u64 => ("Elige cómo se ve", "Puedes cambiarlo cuando quieras con el botón de la paleta.", Art.Donut)
+        _ => ("Un permiso y listo", "Con acceso total al disco puedo medir la Papelera y quitar los datos de otras apps. Sin él, casi todo lo demás funciona.", Art.Lava)
+    }
+    let next = if last { Msg.WelcomeClose } else { Msg.WelcomeGo { at: at + 1u64 } }
+    v.stack("hi_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(st_scrim(th, 0.46)) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.WelcomeClose)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, next.clone())
+        v.key(ui.KeyIn.Right, ui.Mods {}, next.clone())
+        if at > 0u64 { v.key(ui.KeyIn.Left, ui.Mods {}, Msg.WelcomeGo { at: at - 1u64 }) }
+        v.col("hi_at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("hi", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 20.0, style: v.style(st_float(th, R_SHEET + 8.0, 8.0, 20.0)) }) { mut v =>
+                let stage = v.style(ui.Style { bg: .Some(if is_dark(th) { ui.Color.from_rgb(0x0C0C0Eu32, 1.0) } else { ui.Color.from_rgb(0x15161Au32, 1.0) }), radius: R_SHEET, corners: .Squircle, clip_children: true })
+                v.stack("show", ui.Box { w: .Fill, h: .Fixed { pt: art_h }, style: stage }) { mut v =>
+                    v.stack("scene_$at", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { fade_enter: true, transition: .Curve(motion.DRIFT.enter) }) }) { mut v =>
+                        draw_art(mut v, "a", art, w - 16.0, art_h, s.art_ms + 9_000u64, welcome_ink(at), 0.75, 0.55)
+                    }
+                }
+                v.col("say_$at", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: insets(16.0, 0.0, 16.0, 0.0), style: v.style(st_arrive()) }) { mut v =>
+                    v.text("t", title, v.style(txt(f_figure(), c_text(th))))
+                    v.text_box("d", text, .Fill, .Fixed { pt: 36.0 }, v.style(txt(f_body(), c_text2(th))))
+                    if at == 3u64 {
+                        let six = tracks(if w < 460.0 { 3u64 } else { 6u64 })
+                        v.grid("themes", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, six.view_of()) { mut v =>
+                            let all: Vec<AppTheme> = [.Claro, .Papel, .Grafito, .Oscuro, .Medianoche, .Bosque]
+                            for one in all { draw_swatch(mut v, one, one == s.theme, th) }
+                        }
+                    }
+                    if last {
+                        v.row("perm", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                            text_btn(mut v, "go", "Abrir ajustes de privacidad", "lock.open", .Secondary, false, th, Msg.OpenPrivacy)
+                        }
+                    }
+                }
+                v.row("foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: insets(16.0, 0.0, 8.0, 8.0) }) { mut v =>
+                    let slide = v.spring("dot", at.to_f32(), motion.GLIDE)
+                    v.canvas("dots", ui.Size { w: 80.0, h: 8.0 }) { mut c, _t =>
+                        let i: u64 = 0u64
+                        while i < CARDS {
+                            let x = 4.0 + i.to_f32() * 14.0
+                            c.line(ui.canvas.Pt { x: x, y: 4.0 }, ui.canvas.Pt { x: x + 0.1, y: 4.0 }, ui.canvas.StrokeStyle { width: 6.0, ink: c_track(th), caps: 1u32 })
+                            i += 1u64
+                        }
+                        let x = 4.0 + slide * 14.0
+                        c.line(ui.canvas.Pt { x: x - 1.0, y: 4.0 }, ui.canvas.Pt { x: x + 1.0, y: 4.0 }, ui.canvas.StrokeStyle { width: 6.0, ink: c_accent(th), caps: 1u32 })
+                    }
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    if !last { text_btn(mut v, "skip", "Saltar", "", .Secondary, false, th, Msg.WelcomeClose) }
+                    text_btn(mut v, "next", if last { "Empezar" } else { "Siguiente" }, "", .Primary, false, th, next.clone())
+                }
+            }
+        }
+    }
+}
+
+fn welcome_ink(at: u64) -> ui.Color {
+    return match at {
+        0u64 => ui.Color.from_rgb(0xFF6B6Bu32, 1.0)
+        1u64 => ui.Color.from_rgb(0x5DB8FFu32, 1.0)
+        2u64 => ui.Color.from_rgb(0x4ADE9Bu32, 1.0)
+        3u64 => ui.Color.from_rgb(0xF6C15Bu32, 1.0)
+        _ => ui.Color.from_rgb(0xE58AD0u32, 1.0)
+    }
+}
+
+// ============================================================================
+// SHORTCUTS AND TIPS
+// ============================================================================
+
+fn draw_keys_sheet(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let all: Vec<(str, str)> = [
+        ("Vista rápida", "Espacio"), ("Abrir", "⌘↓"), ("Subir un nivel", "⌘↑"), ("Buscar", "⌘F"),
+        ("Copiar", "⌘C"), ("Cortar", "⌘X"), ("Pegar", "⌘V"), ("Duplicar", "⌘D"),
+        ("Seleccionar todo", "⌘A"), ("Sumar a la selección", "⌘ clic"), ("Seleccionar un tramo", "⇧ clic"), ("Todas las acciones", "Clic derecho"),
+        ("Copiar ruta", "⇧⌘C"), ("Más información", "⌥⌘I"), ("Nueva carpeta", "⇧⌘N"), ("Nueva pestaña", "⌘T"),
+        ("Doble panel", "⌘\\"), ("Panel de detalles", "⌘I"), ("Mover a la Papelera", "⌘⌫"), ("Deshacer borrado", "⌘Z"),
+    ]
+    let two = fr.vw >= 600.0
+    let w: f32 = if two { 560.0 } else { fr.vw - 40.0 }
+    v.stack("keys_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(st_scrim(th, 0.42)) }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ShowKeys { open: false })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.ShowKeys { open: false })
+        v.col("keys_at", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("keys", ui.Box { w: .Fixed { pt: w }, h: if two { .Hug } else { .Fixed { pt: fr.vh - 40.0 } }, gap: 12.0, style: v.style(st_float(th, R_SHEET, 16.0, 16.0)) }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("t", "Atajos", v.style(txt(f_title(), c_text(th))))
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    text_btn(mut v, "hi", "Ver bienvenida", "", .Secondary, false, th, Msg.WelcomeGo { at: 0u64 })
+                    icon_btn(mut v, "x", "xmark", "Cerrar", "esc", false, true, .BelowEnd, th, Msg.ShowKeys { open: false })
+                }
+                let tr = tracks(if two { 2u64 } else { 1u64 })
+                v.scroll("body", ui.Box { w: .Fill, h: if two { .Fixed { pt: 300.0 } } else { .Fill } }) { mut v =>
+                    v.grid("g", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, tr.view_of()) { mut v =>
+                        let i: u64 = 0u64
+                        while i < all.len() {
+                            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, justify: .SpaceBetween, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v =>
+                                v.text("l", all[i].0, v.style(txt(f_control(), c_text(th))))
+                                v.row("k", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: insets(6.0, 0.0, 6.0, 0.0), style: v.style(ui.Style { bg: .Some(c_control(th)), radius: 5.0, corners: .Squircle }) }) { mut v =>
+                                    v.text("t", all[i].1, v.style(txt(f_caption_strong(), c_text2(th))))
+                                }
+                            }
+                            i += 1u64
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let _ = s
+}
+
+/// A small card in the empty part of the side panel. One idea at a time, and it can be dismissed.
+fn draw_tip(s: AppState, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let tips: Vec<(str, str, str)> = [
+        ("cursorarrow.click.2", "Prueba el clic derecho", "Rutas, compresión, detalles y más."),
+        ("eye", "Pulsa Espacio", "Mira un archivo sin abrirlo."),
+        ("command", "Elige varios", "Con ⌘ clic, o ⇧ clic para un tramo."),
+        ("rectangle.split.2x1", "Usa dos carpetas", "⌘\\ abre un segundo panel."),
+        ("archivebox", "Abre RAR y 7Z", "Doble clic y se descomprimen aquí."),
+    ]
+    let at = s.tip_at % tips.len()
+    let t = tips[at]
+    v.col("tip_card", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: insets(12.0, 10.0, 8.0, 8.0), style: v.style(ui.Style { bg: .Some(c_surface(th)), radius: R_CARD, corners: .Squircle, animate: true, fade_enter: true, fade_exit: true, enter_dy: 8.0, transition: .Curve(motion.REFLOW.enter) }) }) { mut v =>
+        v.col("w_$at", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: v.style(st_arrive()) }) { mut v =>
+            v.row("h", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 }, gap: 6.0, align: .Center }) { mut v =>
+                icon(mut v, "i", t.0, c_accent(th))
+                v.text("t", fit_text(mut v, t.1, f_control(), 160.0), v.style(txt(f_control(), c_text(th))))
+            }
+            v.text_box("d", t.2, .Fill, .Hug, v.style(txt(f_caption(), c_text2(th))))
+        }
+        v.row("a", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 2.0 }) { mut v =>
+            icon_btn(mut v, "off", "xmark", "Ocultar consejos", "", false, true, .Above, th, Msg.HideTips)
+            icon_btn(mut v, "next", "arrow.right", "Otro consejo", "", false, true, .Above, th, Msg.NextTip)
+        }
+    }
+}
+
+/// Shown only when macOS actually refused something.
+fn draw_access_note(th: ThemeSpec, mut v: ui.View<Msg>) {
+    v.row("access", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: insets(12.0, 10.0, 10.0, 10.0), style: v.style(ui.Style { bg: .Some(c_surface(th)), radius: R_CARD, corners: .Squircle, animate: true, fade_enter: true, enter_dy: 8.0, transition: .Curve(motion.REFLOW.enter) }) }) { mut v =>
+        icon(mut v, "i", "lock", c_warn(th))
+        v.text_box("t", "macOS protege algunas carpetas. Dale a Blood Finder acceso total al disco y vuelve a abrirla.", .Fill, .Hug, v.style(txt(f_control(), c_text2(th))))
+        text_btn(mut v, "go", "Permitir", "", .Secondary, false, th, Msg.OpenPrivacy)
+    }
+}
+
+// ============================================================================
+// UNINSTALLER
+// ============================================================================
+
+fn draw_apps_view(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let width = page_width(fr)
+    let app = picked_app(s)
+    v.col("apps", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        toolbar(fr, th, mut v) { mut v =>
+            if app is .Some(a) {
+                icon_btn(mut v, "back", "chevron.left", "Todas las apps", "esc", false, !s.removal.active, .Below, th, if s.removal.finished { Msg.DismissRemoval } else { Msg.LeaveApp })
+                page_title(mut v, a.name, th)
+            } else {
+                page_title(mut v, "Desinstalar", th)
+            }
+            if s.apps_loading || s.traces_loading {
+                ui.kit.spinner(mut v, "spin", ICON_BOX, c_text3(th))
+            }
+            if app is .None {
+                icon_btn(mut v, "again", "arrow.clockwise", "Actualizar", "⌘R", false, !s.apps_loading, .BelowEnd, th, Msg.ScanApps)
+            }
+        }
+        match app {
+            .Some(a) => page(mut v, "app_${a.path}", fr) { mut v => draw_one_app(s, a, width, th, mut v) }
+            .None => page(mut v, "app_all", fr) { mut v => draw_app_list(s, width, th, mut v) }
+        }
+    }
+}
+
+fn draw_app_list(s: AppState, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let q = fold_ascii(s.app_query.trim())
+    let most: u64 = 1u64
+    let sum: u64 = 0u64
+    for a in s.apps {
+        if a.size_bytes > most { most = a.size_bytes }
+        sum += a.size_bytes
+    }
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Center, pad: insets(12.0, 8.0, 12.0, 4.0) }) { mut v =>
+        v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("h", if sum > 0u64 { "${rolling_bytes(mut v, "apps", sum)} en apps" } else if s.apps_loading { "Buscando apps" } else { "Tus apps" }, v.style(txt(if width < 520.0 { f_title() } else { f_figure() }, c_text(th))))
+            v.text_box("s", "Elige una para ver todo lo que guarda en el Mac.", .Fill, .Hug, v.style(txt(f_control(), c_text2(th))))
+        }
+        let well = v.style(ui.Style { bg: .Some(c_control(th)), radius: R_CONTROL, corners: .Squircle, pad: insets(8.0, 0.0, 8.0, 0.0) })
+        v.row("find", ui.Box { w: .Fixed { pt: if width < 520.0 { 140.0 } else { 180.0 } }, h: .Fixed { pt: CONTROL_H }, align: .Center, style: well }) { mut v =>
+            icon(mut v, "i", "magnifyingglass", c_text3(th))
+            v.field("q", "Buscar app", s.app_query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 22.0 }, font: .Some(f_control()), style: v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if s.app_query.is_empty() { c_text3(th) } else { c_text(th) }), caret_ink: .Some(c_accent(th)), font: f_control() }) }, { move q => Msg.SetAppQuery { query: move q } })
+        }
+    }
+    let bar_w: f32 = if width >= 560.0 { 96.0 } else { 0.0 }
+    v.col("card", ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: v.style(st_card(th)) }) { mut v =>
+        let shown: u64 = 0u64
+        for a in s.apps {
+            if !q.is_empty() && !fold_ascii(a.name).contains(q) { continue }
+            shown += 1u64
+            v.row("a_${a.path}", ui.Box { w: .Fill, h: .Fixed { pt: 48.0 }, gap: 12.0, align: .Center, style: v.style(st_line(th)) }) { mut v =>
+                v.on_click(Msg.PickApp { path: a.path.clone() })
+                native_icon(mut v, "i", a.path.clone(), NATIVE_M)
+                let room = width - 32.0 - 24.0 - 72.0 - 48.0 - (if bar_w > 0.0 { bar_w + 12.0 } else { 0.0 })
+                v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("n", fit_text(mut v, a.name, f_body(), room), v.style(txt(f_body(), c_text(th))))
+                    let ver = if a.version.is_empty() { "" } else { "Versión ${trim_display(a.version, 18u64)}" }
+                    v.text("d", if a.running { if ver.is_empty() { "Abierta" } else { "$ver, abierta" } } else { ver }, v.style(txt(f_caption(), c_text3(th))))
+                }
+                if bar_w > 0.0 { draw_bar(mut v, "bar", bar_w, ratio_f32(a.size_bytes, most), c_accent(th).with_alpha(0.7), th) }
+                v.text_box("s", if a.sized { fmt_bytes(a.size_bytes) } else { "" }, .Fixed { pt: 72.0 }, .Hug, v.style(txt_end(f_control(), c_text2(th))))
+                draw_chevron(mut v, "c", 0.0, c_text3(th))
+            }
+        }
+        if shown == 0u64 {
+            v.row("none", ui.Box { w: .Fill, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.text("t", if s.apps_loading { "Buscando apps" } else { "Ninguna app coincide" }, v.style(txt(f_control(), c_text3(th))))
+            }
+        }
+    }
+}
+
+fn st_line(th: ThemeSpec) -> ui.Style {
+    ui.Style {
+        hover_bg: .Some(c_hover(th))
+        pressed_bg: .Some(c_active(th))
+        radius: R_CONTROL
+        corners: .Squircle
+        animate: true
+        fade_enter: true
+        fade_exit: true
+        enter_dy: 6.0
+        transition: .Curve(motion.REFLOW.enter)
+        pad: insets(8.0, 0.0, 12.0, 0.0)
+    }
+}
+
+fn trace_place(path: str, home: str) -> str {
+    if path.starts_with("/var/folders/") { return "Archivos temporales" }
+    return compact_path(parent_dir(path), home)
+}
+
+fn draw_one_app(s: AppState, a: AppInfo, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let run = s.removal
+    let all = trace_total(s, false)
+    let marked = trace_total(s, true)
+    let narrow = width < 520.0
+    v.row("hero", ui.Box { w: .Fill, h: .Hug, gap: 20.0, align: .Center, pad: insets(12.0, 8.0, 12.0, 4.0) }) { mut v =>
+        v.stack("dial", ui.Box { w: .Fixed { pt: 96.0 }, h: .Fixed { pt: 96.0 } }) { mut v =>
+            if run.finished && !run.app_kept {
+                draw_done(mut v, "ok", true, 96.0, th)
+            } else {
+                if run.active {
+                    draw_ring(mut v, "run", ratio_f32(run.at, run.steps.len()), 0.0, 96.0, c_accent(th), c_accent(th), th)
+                }
+                // The icon shrinks into the ring while its files leave.
+                let k = v.spring("shrink", if run.active { 1.0 } else { 0.0 }, motion.GLIDE)
+                v.row("ic", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { scale: 1.0 - 0.34 * k }) }) { mut v =>
+                    native_icon(mut v, "i", a.path.clone(), NATIVE_L)
+                }
+            }
+        }
+        v.col("w", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let (head, sub) = if run.finished && run.app_kept {
+                ("No se pudo quitar", "macOS no dejó mover la app, así que no toqué sus datos.")
+            } else if run.finished {
+                let bad = if run.failed > 0u64 { " ${plural(run.failed, "resto sigue", "restos siguen")} protegidos por macOS." } else { "" }
+                ("${rolling_bytes(mut v, "moved", run.moved)} fuera", "${plural(run.count, "elemento", "elementos")} en la Papelera.$bad")
+            } else if run.active {
+                ("${rolling_bytes(mut v, "moved", run.moved)} fuera", if run.quitting { "Cerrando ${a.name}" } else { "${run.at} de ${run.steps.len()}" })
+            } else {
+                let n = s.traces.len()
+                let found = if s.traces_loading { "Buscando sus restos" } else if n <= 1u64 { "No deja restos conocidos" } else { "La app y ${plural(n - 1u64, "resto", "restos")}" }
+                (rolling_bytes(mut v, "total", all), found)
+            }
+            v.text("h", head, v.style(txt(if narrow { f_title() } else { f_figure() }, c_text(th))))
+            v.text_box("s", sub, .Fill, .Hug, v.style(txt(f_control(), c_text2(th))))
+            if narrow {
+                v.row("act", ui.Box { w: .Hug, h: .Hug, pad: insets(0.0, 8.0, 0.0, 0.0) }) { mut v => app_action(s, marked, th, mut v) }
+            }
+        }
+        if !narrow { app_action(s, marked, th, mut v) }
+    }
+    if run.finished && run.failed > 0u64 { draw_access_note(th, mut v) }
+    let most: u64 = 1u64
+    let doubt = false
+    for t in s.traces {
+        if t.size_bytes > most { most = t.size_bytes }
+        if t.why is .Related { doubt = true }
+    }
+    trace_section(s, "sure", "Se va a la Papelera", false, most, width, th, mut v)
+    if doubt {
+        trace_section(s, "maybe", "Quizá de otra app parecida", true, most, width, th, mut v)
+    }
+}
+
+fn app_action(s: AppState, marked: u64, th: ThemeSpec, mut v: ui.View<Msg>) {
+    if s.removal.finished {
+        text_btn(mut v, "ok", "Listo", "", .Primary, false, th, Msg.DismissRemoval)
+    } else if s.removal.active || s.traces_loading {
+        ui.kit.spinner(mut v, "wait", ICON_BOX, c_accent(th))
+    } else {
+        text_btn(mut v, "go", if marked > 0u64 { "Desinstalar ${fmt_bytes(marked)}" } else { "Desinstalar" }, "", .Primary, false, th, Msg.AskRemoveApp)
+    }
+}
+
+fn trace_section(s: AppState, key: str, label: str, doubtful: bool, most: u64, width: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let note = if doubtful { "Sin marcar por precaución" } else { "" }
+    section(mut v, key, label, note, th) { mut v =>
+        let i: u64 = 0u64
+        while i < s.traces.len() {
+            let t = s.traces[i]
+            if (t.why is .Related) != doubtful {
+                i += 1u64
+                continue
+            }
+            let free = !s.removal.active && !s.removal.finished && !(t.why is .App)
+            let title = if t.why is .App { "La app" } else { base_name(t.path) }
+            let place = trace_place(t.path, s.home_dir)
+            let detail = if t.admin { "$place, pide contraseña" } else if t.why is .Name { "$place, mismo nombre" } else { place }
+            let gone = t.phase is .Done
+            clean_row(mut v, "t_${t.path}", title, detail, "", t.path, if gone { "En Papelera" } else { fmt_bytes(t.size_bytes) }, if gone { 0.0 } else { ratio_f32(t.size_bytes, most) }, t.selected, false, free || (t.why is .App && !s.removal.active && !s.removal.finished), t.phase, width, th, if free { Msg.ToggleTrace { idx: i } } else { Msg.Noop })
+            i += 1u64
+        }
+    }
+}

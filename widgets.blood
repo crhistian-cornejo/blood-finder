@@ -1,0 +1,571 @@
+namespace velo
+
+// Shared pieces. Every icon in the interface goes through `icon`, every icon button through
+// `icon_btn` and every labelled button through `text_btn`, so sizes cannot drift apart.
+
+pub fn icon(mut v: ui.View<Msg>, key: str, symbol: str, color: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: ICON_BOX }, h: .Fixed { pt: ICON_BOX }, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("g", symbol, ICON_BOX, ICON_PT, 2u8, ui.IconTint.Color { color: color })
+    }
+}
+
+/// Chevrons and close marks, the only smaller glyphs.
+pub fn icon_micro(mut v: ui.View<Msg>, key: str, symbol: str, color: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("g", symbol, 12.0, 9.0, 3u8, ui.IconTint.Color { color: color })
+    }
+}
+
+pub fn native_icon(mut v: ui.View<Msg>, key: str, path: str, pt: f32) {
+    v.icon(key, path, ui.Size { w: pt, h: pt }, ui.IconSpec {
+        kind: ui.IconKind.File
+        tint: ui.IconTint.Native { alpha: 1.0 }
+    })
+}
+
+@derive(Copy, Eq)
+pub enum TipAt {
+    Below
+    BelowEnd
+    Above
+}
+
+const TIP_WAIT: motion.Token = motion.Token {
+    enter: motion.Spring { duration: 0.75, bounce: 0.0 }
+    exit: motion.Spring { duration: 0.75, bounce: 0.0 }
+}
+
+/// The four sizes at which macOS draws the icon of a file or app. Nothing else is allowed.
+pub const NATIVE_S: f32 = 20.0
+pub const NATIVE_M: f32 = 32.0
+pub const NATIVE_L: f32 = 76.0
+pub const NATIVE_XL: f32 = 104.0
+
+/// A chevron that turns: 0 points right, 1 points down, -1 points up.
+pub fn draw_chevron(mut v: ui.View<Msg>, key: str, turn: f32, color: ui.Color) {
+    let k = v.spring("turn_$key", turn, motion.SETTLE)
+    v.canvas(key, ui.Size { w: 12.0, h: 12.0 }) { mut c, _t =>
+        let mid = ui.canvas.Pt { x: 6.0, y: 6.0 }
+        let a = ui.canvas.Pt { x: 4.4, y: 2.8 }.rotate(mid, k * 1.5707963)
+        let b = ui.canvas.Pt { x: 7.6, y: 6.0 }.rotate(mid, k * 1.5707963)
+        let e = ui.canvas.Pt { x: 4.4, y: 9.2 }.rotate(mid, k * 1.5707963)
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink: color, caps: 1u32 }
+        c.line(a, b, st)
+        c.line(b, e, st)
+    }
+}
+
+/// Name and shortcut of the control it is declared inside, after the pointer rests on it.
+pub fn tooltip(mut v: ui.View<Msg>, label: str, shortcut: str, at: TipAt, th: ThemeSpec) {
+    let over = v.hover_within(v.scope_id())
+    let wait = v.spring("tip_wait", if over { 1.0 } else { 0.0 }, if over { TIP_WAIT } else { motion.INSTANT })
+    if !over || wait < 0.94 {
+        return
+    }
+    let dark = is_dark(th)
+    let wrap = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pill = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .Some(if dark { ui.Color.from_rgb(0xEDEDEEu32, 1.0) } else { ui.Color.from_rgb(0x2A2A2Cu32, 1.0) })
+        radius: 6.0
+        corners: .Squircle
+        shadow_blur: 10.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.22
+        fade_enter: true
+        fade_exit: true
+        enter_dy: if at is .Above { 4.0 } else { -4.0 }
+        transition: .Curve(motion.SWIFT.enter)
+        pad: insets(8.0, 0.0, 8.0, 0.0)
+    })
+    let main = if dark { ui.Color.from_rgb(0x1D1D1Fu32, 1.0) } else { ui.Color.from_rgb(0xFFFFFFu32, 1.0) }
+    let label_w = v.measure_text(label, f_caption_strong()) + 1.0
+    let key_w = if shortcut.is_empty() { 0.0 } else { v.measure_text(shortcut, f_caption()) + 9.0 }
+    v.col("tip_wrap", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: if at is .BelowEnd { .End } else { .Center }
+        justify: if at is .Above { .End } else { .Start }
+        pad: if at is .Above { insets(0.0, 0.0, 0.0, 34.0) } else { insets(0.0, 34.0, 0.0, 0.0) }
+        style: wrap
+    }) { mut v =>
+        v.row("tip", ui.Box { w: .Fixed { pt: label_w + key_w + 16.0 }, h: .Fixed { pt: 24.0 }, gap: 8.0, align: .Center, style: pill }) { mut v =>
+            v.text("t", label, v.style(ui.Style { font: f_caption_strong(), color: .Some(main) }))
+            if !shortcut.is_empty() {
+                v.text("k", shortcut, v.style(ui.Style { font: f_caption(), color: .Some(main.with_alpha(0.66)) }))
+            }
+        }
+    }
+}
+
+/// 28 x 28 button with one 16 pt icon, its tooltip and a small press.
+pub fn icon_btn(
+    mut v: ui.View<Msg>,
+    key: str,
+    symbol: str,
+    label: str,
+    shortcut: str,
+    active: bool,
+    enabled: bool,
+    at: TipAt,
+    th: ThemeSpec,
+    move msg: Msg,
+) {
+    let st = if enabled { v.style(st_ghost(active, th)) } else { v.style(ui.Style { opacity: if is_dark(th) { 0.14 } else { 0.40 }, animate: true }) }
+    v.stack(key, ui.Box { w: .Fixed { pt: CONTROL_H }, h: .Fixed { pt: CONTROL_H }, style: st }) { mut v =>
+        if enabled {
+            v.on_click(move msg)
+        }
+        v.row("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "i", symbol, if active { c_accent(th) } else { c_text2(th) })
+        }
+        if enabled {
+            tooltip(mut v, label, shortcut, at, th)
+        }
+    }
+}
+
+pub fn text_btn(mut v: ui.View<Msg>, key: str, label: str, symbol: str, kind: BtnKind, fill: bool, th: ThemeSpec, move msg: Msg) {
+    let fg = match kind {
+        .Primary => c_on_accent(th)
+        .Secondary => c_text(th)
+        .Danger => c_on_accent(th)
+    }
+    v.row(key, ui.Box {
+        w: if fill { .Fill } else { .Hug }
+        h: .Fixed { pt: CONTROL_H }
+        gap: 6.0
+        align: .Center
+        justify: .Center
+        style: v.style(st_button(kind, th))
+    }) { mut v =>
+        v.on_click(move msg)
+        if !symbol.is_empty() {
+            icon(mut v, "i", symbol, fg)
+        }
+        v.text("l", label, v.style(txt(f_control(), fg)))
+    }
+}
+
+pub struct SegItem {
+    label: str
+    symbol: str
+    tip: str
+}
+
+/// Segmented control whose thumb slides to the chosen item.
+pub fn segments(mut v: ui.View<Msg>, key: str, items: Vec<SegItem>, chosen: u64, seg_w: f32, th: ThemeSpec, pick: |u64| -> Msg) {
+    let n = items.len()
+    let track = v.style(ui.Style { bg: .Some(c_control(th)), radius: R_CONTROL, corners: .Squircle, animate: true })
+    let thumb = v.style(ui.Style {
+        bg: .Some(if is_dark(th) { ui.Color.srgb(255u8, 255u8, 255u8, 0.075) } else { ui.Color.from_rgb(0xFFFFFFu32, 1.0) })
+        radius: 6.0
+        corners: .Squircle
+        shadow_blur: 3.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.12
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: seg_w * n.to_f32() + 4.0 }, h: .Fixed { pt: CONTROL_H }, style: track }) { mut v =>
+        let at = v.spring("thumb", chosen.to_f32(), motion.GLIDE)
+        v.row("under", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.spacer("lead", .Fixed { pt: 2.0 + at * seg_w }, .Fixed { pt: 1.0 })
+            v.rect("thumb", ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: 24.0 }, style: thumb })
+        }
+        v.row("items", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: insets(2.0, 0.0, 2.0, 0.0) }) { mut v =>
+            let i: u64 = 0u64
+            while i < n {
+                let on = i == chosen
+                let fg = if on { c_text(th) } else { c_text2(th) }
+                v.stack_at("s", i, ui.Box { w: .Fixed { pt: seg_w }, h: .Fixed { pt: CONTROL_H } }) { mut v =>
+                    v.on_click(pick(i))
+                    v.row("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        if items[i].symbol.is_empty() {
+                            v.text("l", items[i].label, v.style(txt(f_control(), fg)))
+                        } else {
+                            icon(mut v, "i", items[i].symbol, fg)
+                        }
+                    }
+                    if !items[i].tip.is_empty() {
+                        tooltip(mut v, items[i].tip, "", .Below, th)
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+}
+
+/// Shortens a name to `max_w` points, keeping its ending so extensions stay readable.
+pub fn fit_text(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> str {
+    let w = v.measure_text(text, font)
+    if w <= max_w || text.len() < 6u64 || w <= 1.0 {
+        return text.clone()
+    }
+    let keep = (text.len().to_f32() * (max_w / w)) - 2.5
+    if keep < 4.0 {
+        return trim_display(text, 5u64)
+    }
+    let tail_n = if keep > 16.0 { 6u64 } else { 3u64 }
+    let head = text.floor_char_boundary(keep.to_u64() - tail_n + 1u64)
+    let tail = text.floor_char_boundary(text.len() - tail_n)
+    if head >= tail {
+        return text.clone()
+    }
+    let a = text[0u64..head].trim_end()
+    let b = text[tail..text.len()].clone()
+    return "$a…$b"
+}
+
+pub fn draw_switch(mut v: ui.View<Msg>, key: str, on: bool, th: ThemeSpec) {
+    let track = v.style(ui.Style {
+        bg: .Some(if on { c_accent(th) } else { c_pressed(th) })
+        corners: .Capsule
+        animate: true
+        transition: .Curve(motion.SNAP.enter)
+    })
+    let knob = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xFFFFFFu32, 1.0))
+        corners: .Circle
+        shadow_blur: 3.0
+        shadow_dy: 1.0
+        shadow_alpha: 0.22
+    })
+    v.row(key, ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 20.0 }, align: .Center, style: track }) { mut v =>
+        let pos = v.spring("pos", if on { 1.0 } else { 0.0 }, motion.POP)
+        v.spacer("lead", .Fixed { pt: 2.0 + pos * 12.0 }, .Fixed { pt: 1.0 })
+        v.rect("knob", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: knob })
+    }
+}
+
+/// A tick drawn stroke by stroke. `t` runs from 0 to 1.
+priv fn stroke_check(mut c: ui.canvas.Ctx, x: f32, y: f32, u: f32, t: f32, width: f32, ink: ui.Color) {
+    if t <= 0.02 {
+        return
+    }
+    let st = ui.canvas.StrokeStyle { width: width, ink: ink, caps: 1u32 }
+    let a = ui.canvas.Pt { x: x - 0.42 * u, y: y + 0.02 * u }
+    let b = ui.canvas.Pt { x: x - 0.12 * u, y: y + 0.32 * u }
+    let e = ui.canvas.Pt { x: x + 0.44 * u, y: y - 0.32 * u }
+    let first = if t < 0.4 { t / 0.4 } else { 1.0 }
+    c.line(a, ui.canvas.Pt { x: a.x + (b.x - a.x) * first, y: a.y + (b.y - a.y) * first }, st)
+    if t > 0.4 {
+        let k = if t > 1.0 { 1.0 } else { (t - 0.4) / 0.6 }
+        c.line(b, ui.canvas.Pt { x: b.x + (e.x - b.x) * k, y: b.y + (e.y - b.y) * k }, st)
+    }
+}
+
+pub fn draw_checkbox(mut v: ui.View<Msg>, key: str, checked: bool, th: ThemeSpec) {
+    let st = v.style(ui.Style {
+        bg: .Some(if checked { c_accent(th) } else { c_control(th) })
+        border: .Some(if checked { c_accent(th) } else { c_text3(th).with_alpha(0.55) })
+        border_w: 1.0
+        radius: 5.0
+        corners: .Squircle
+        animate: true
+        transition: .Curve(motion.SNAP.enter)
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: ICON_BOX }, h: .Fixed { pt: ICON_BOX }, style: st }) { mut v =>
+        let t = v.spring("t", if checked { 1.0 } else { 0.0 }, motion.SETTLE)
+        let mark = c_on_accent(th)
+        v.canvas("m", ui.Size { w: ICON_BOX, h: ICON_BOX }) { mut c, _t =>
+            stroke_check(mut c, 8.0, 8.0, 8.5, t, 1.8, mark)
+        }
+    }
+}
+
+/// Round tick that draws itself when it appears.
+pub fn draw_done(mut v: ui.View<Msg>, key: str, on: bool, size: f32, th: ThemeSpec) {
+    v.stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v =>
+        let t = v.spring("t", if on { 1.0 } else { 0.0 }, motion.DRIFT)
+        let good = c_good(th)
+        v.canvas("m", ui.Size { w: size, h: size }) { mut c, _t =>
+            let mid = ui.canvas.Pt { x: size * 0.5, y: size * 0.5 }
+            let w = if size > 40.0 { 6.0 } else { 1.6 }
+            c.arc(mid, size * 0.5 - w, -1.5707963, -1.5707963 + 6.2831853 * t, ui.canvas.StrokeStyle { width: w, ink: good, caps: 1u32 })
+            stroke_check(mut c, size * 0.5, size * 0.5, size * 0.42, t * 1.6 - 0.6, w, good)
+        }
+    }
+}
+
+pub fn draw_bar(mut v: ui.View<Msg>, key: str, width: f32, frac: f32, color: ui.Color, th: ThemeSpec) {
+    let target = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+    let shown = v.spring("bar_$key", target, motion.DRIFT)
+    let track = c_track(th)
+    v.canvas(key, ui.Size { w: width, h: 4.0 }) { mut c, _t =>
+        c.line(ui.canvas.Pt { x: 2.0, y: 2.0 }, ui.canvas.Pt { x: width - 2.0, y: 2.0 }, ui.canvas.StrokeStyle { width: 4.0, ink: track, caps: 1u32 })
+        if shown > 0.01 {
+            c.line(ui.canvas.Pt { x: 2.0, y: 2.0 }, ui.canvas.Pt { x: 2.0 + (width - 4.0) * shown, y: 2.0 }, ui.canvas.StrokeStyle { width: 4.0, ink: color, caps: 1u32 })
+        }
+    }
+}
+
+/// Used space with the reclaimable part marked at its end.
+pub fn draw_ring(mut v: ui.View<Msg>, key: str, used: f32, part: f32, size: f32, main: ui.Color, mark: ui.Color, th: ThemeSpec) {
+    let u = v.spring("used_$key", used, motion.DRIFT)
+    let p = v.spring("part_$key", part, motion.DRIFT)
+    let track = c_track(th)
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _t =>
+        let mid = ui.canvas.Pt { x: size * 0.5, y: size * 0.5 }
+        let r = size * 0.5 - 5.0
+        let full: f32 = 6.2831853
+        let start: f32 = -1.5707963
+        c.arc(mid, r, 0.0, full, ui.canvas.StrokeStyle { width: 8.0, ink: track, caps: 1u32 })
+        let end = start + full * (if u > 0.985 { 0.985 } else { u })
+        if u > 0.01 {
+            c.arc(mid, r, start, end, ui.canvas.StrokeStyle { width: 8.0, ink: main, caps: 1u32 })
+        }
+        let cut = if p > u { u } else { p }
+        if cut > 0.006 {
+            c.arc(mid, r, end - full * cut, end, ui.canvas.StrokeStyle { width: 8.0, ink: mark, caps: 1u32 })
+        }
+    }
+}
+
+/// A byte count that rolls to its new value.
+pub fn rolling_bytes(mut v: ui.View<Msg>, name: str, bytes: u64) -> str {
+    let mb = (bytes.to_f64() / 1_000_000.0).to_f32()
+    let shown = v.spring("roll_$name", mb, motion.DRIFT)
+    let gap = if shown > mb { shown - mb } else { mb - shown }
+    if gap < 0.6 || shown < 0.0 {
+        return fmt_bytes(bytes)
+    }
+    return fmt_bytes((shown.to_f64() * 1_000_000.0).to_u64())
+}
+
+@derive(Copy)
+priv struct FolderPalette {
+    back_top: ui.Color
+    back_bot: ui.Color
+    front_top: ui.Color
+    front_bot: ui.Color
+    emboss: ui.Color
+}
+
+priv fn folder_palette(tone: FolderTone, dark: bool) -> FolderPalette {
+    if dark {
+        match tone {
+            .Sky => FolderPalette {
+                back_top: ui.Color.from_rgb(0x256CB5u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x184F8Cu32, 1.0)
+                front_top: ui.Color.from_rgb(0x52ADF7u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x2475D1u32, 1.0)
+                emboss: ui.Color.from_rgb(0x072F5Eu32, 0.62)
+            }
+            .Teal => FolderPalette {
+                back_top: ui.Color.from_rgb(0x186B82u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x104E61u32, 1.0)
+                front_top: ui.Color.from_rgb(0x3DB2CCu32, 1.0)
+                front_bot: ui.Color.from_rgb(0x1A7B9Bu32, 1.0)
+                emboss: ui.Color.from_rgb(0x052D3Bu32, 0.64)
+            }
+            .Amber => FolderPalette {
+                back_top: ui.Color.from_rgb(0xA66814u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x824E0Au32, 1.0)
+                front_top: ui.Color.from_rgb(0xE8AE43u32, 1.0)
+                front_bot: ui.Color.from_rgb(0xBD7817u32, 1.0)
+                emboss: ui.Color.from_rgb(0x4F2A00u32, 0.60)
+            }
+            .Rose => FolderPalette {
+                back_top: ui.Color.from_rgb(0x9C343Du32, 1.0)
+                back_bot: ui.Color.from_rgb(0x7A232Bu32, 1.0)
+                front_top: ui.Color.from_rgb(0xE06A73u32, 1.0)
+                front_bot: ui.Color.from_rgb(0xB53A44u32, 1.0)
+                emboss: ui.Color.from_rgb(0x4A0C12u32, 0.62)
+            }
+            .Indigo => FolderPalette {
+                back_top: ui.Color.from_rgb(0x4047A3u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x2E3482u32, 1.0)
+                front_top: ui.Color.from_rgb(0x757CE2u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x4A50BCu32, 1.0)
+                emboss: ui.Color.from_rgb(0x14174Du32, 0.64)
+            }
+            .Plum => FolderPalette {
+                back_top: ui.Color.from_rgb(0x80356Eu32, 1.0)
+                back_bot: ui.Color.from_rgb(0x632453u32, 1.0)
+                front_top: ui.Color.from_rgb(0xC76AB1u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x963E80u32, 1.0)
+                emboss: ui.Color.from_rgb(0x3B0C30u32, 0.64)
+            }
+            .Sage => FolderPalette {
+                back_top: ui.Color.from_rgb(0x1B6D4Bu32, 1.0)
+                back_bot: ui.Color.from_rgb(0x115036u32, 1.0)
+                front_top: ui.Color.from_rgb(0x43B581u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x1F8055u32, 1.0)
+                emboss: ui.Color.from_rgb(0x062E1Du32, 0.64)
+            }
+            .Slate => FolderPalette {
+                back_top: ui.Color.from_rgb(0x4B5360u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x373E49u32, 1.0)
+                front_top: ui.Color.from_rgb(0x808A9Au32, 1.0)
+                front_bot: ui.Color.from_rgb(0x555E6Eu32, 1.0)
+                emboss: ui.Color.from_rgb(0x161B22u32, 0.66)
+            }
+        }
+    } else {
+        match tone {
+            .Sky => FolderPalette {
+                back_top: ui.Color.from_rgb(0x368AE2u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x2570C4u32, 1.0)
+                front_top: ui.Color.from_rgb(0x73C6FFu32, 1.0)
+                front_bot: ui.Color.from_rgb(0x348EEBu32, 1.0)
+                emboss: ui.Color.from_rgb(0x0E4E91u32, 0.56)
+            }
+            .Teal => FolderPalette {
+                back_top: ui.Color.from_rgb(0x2085A1u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x156780u32, 1.0)
+                front_top: ui.Color.from_rgb(0x55C8E0u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x2295B8u32, 1.0)
+                emboss: ui.Color.from_rgb(0x094457u32, 0.58)
+            }
+            .Amber => FolderPalette {
+                back_top: ui.Color.from_rgb(0xC9821Cu32, 1.0)
+                back_bot: ui.Color.from_rgb(0xA6650Du32, 1.0)
+                front_top: ui.Color.from_rgb(0xF7C158u32, 1.0)
+                front_bot: ui.Color.from_rgb(0xD98F21u32, 1.0)
+                emboss: ui.Color.from_rgb(0x6B3C02u32, 0.55)
+            }
+            .Rose => FolderPalette {
+                back_top: ui.Color.from_rgb(0xBF444Eu32, 1.0)
+                back_bot: ui.Color.from_rgb(0x9E303Au32, 1.0)
+                front_top: ui.Color.from_rgb(0xF37D85u32, 1.0)
+                front_bot: ui.Color.from_rgb(0xD24A56u32, 1.0)
+                emboss: ui.Color.from_rgb(0x69141Cu32, 0.56)
+            }
+            .Indigo => FolderPalette {
+                back_top: ui.Color.from_rgb(0x5058C4u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x3C43A3u32, 1.0)
+                front_top: ui.Color.from_rgb(0x8B92F4u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x5C63DAu32, 1.0)
+                emboss: ui.Color.from_rgb(0x1C216Eu32, 0.58)
+            }
+            .Plum => FolderPalette {
+                back_top: ui.Color.from_rgb(0x9E4688u32, 1.0)
+                back_bot: ui.Color.from_rgb(0x80326Cu32, 1.0)
+                front_top: ui.Color.from_rgb(0xDC7DC5u32, 1.0)
+                front_bot: ui.Color.from_rgb(0xB44E9Bu32, 1.0)
+                emboss: ui.Color.from_rgb(0x501342u32, 0.58)
+            }
+            .Sage => FolderPalette {
+                back_top: ui.Color.from_rgb(0x23875Eu32, 1.0)
+                back_bot: ui.Color.from_rgb(0x186A48u32, 1.0)
+                front_top: ui.Color.from_rgb(0x58CA97u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x289D6Bu32, 1.0)
+                emboss: ui.Color.from_rgb(0x09422Au32, 0.58)
+            }
+            .Slate => FolderPalette {
+                back_top: ui.Color.from_rgb(0x636D7Cu32, 1.0)
+                back_bot: ui.Color.from_rgb(0x4C5562u32, 1.0)
+                front_top: ui.Color.from_rgb(0x9EA8B7u32, 1.0)
+                front_bot: ui.Color.from_rgb(0x6F7A8Au32, 1.0)
+                emboss: ui.Color.from_rgb(0x222832u32, 0.60)
+            }
+        }
+    }
+}
+
+/// Folder drawn at any scale: 100 x 78 points when `k` is 1. `lift` raises the papers (0 to 1).
+pub fn draw_folder(mut v: ui.View<Msg>, key: str, tone: FolderTone, symbol: str, count: u64, lift: f32, k: f32, th: ThemeSpec) {
+    let dark = is_dark(th)
+    let pal = folder_palette(tone, dark)
+    let w = 100.0 * k
+    let h = 78.0 * k
+    let tab_w = 34.0 * k
+    let back_y = 8.0 * k
+    let flap_y = 17.0 * k
+    let bot_r = 12.0 * k
+    let top_r = 9.0 * k
+    let back = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: pal.back_top, to: pal.back_bot, vertical: true, rim_alpha: 0.0 })
+        radii: .Some(ui.CornerRadii.new(0.0, top_r, bot_r, bot_r))
+        corners: .Squircle
+    })
+    let shade = v.style(ui.Style {
+        bg: .Some(pal.back_bot)
+        radii: .Some(ui.CornerRadii.new(top_r, top_r, bot_r, bot_r))
+        corners: .Squircle
+        shadow_blur: 10.0 * k
+        shadow_dy: 3.0 * k
+        shadow_alpha: if dark { 0.34 } else { 0.15 }
+    })
+    let ear = v.style(ui.Style {
+        bg: .Some(pal.back_top)
+        radii: .Some(ui.CornerRadii.new(8.0 * k, 0.0, 0.0, 0.0))
+        corners: .Squircle
+    })
+    let sheet_far = v.style(ui.Style { bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, if dark { 0.50 } else { 0.62 })), radius: 4.0 * k, corners: .Squircle })
+    let sheet_near = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, if dark { 0.90 } else { 0.97 }))
+        radius: 4.0 * k
+        corners: .Squircle
+        shadow_blur: 2.0
+        shadow_alpha: 0.10
+    })
+    let flap = v.style(ui.Style {
+        gradient: .Some(ui.Gradient { from: pal.front_top, to: pal.front_bot, vertical: true, rim_alpha: 0.0 })
+        radii: .Some(ui.CornerRadii.new(top_r, top_r, bot_r, bot_r))
+        corners: .Squircle
+        shadow_blur: 4.0 * k
+        shadow_dy: -1.0
+        shadow_alpha: if dark { 0.24 } else { 0.12 }
+    })
+    let sheen = v.style(ui.Style {
+        gradient: .Some(ui.Gradient {
+            from: ui.Color.srgb(255u8, 255u8, 255u8, if dark { 0.13 } else { 0.24 })
+            to: ui.Color.srgb(255u8, 255u8, 255u8, 0.0)
+            vertical: true
+            rim_alpha: 0.0
+        })
+        radii: .Some(ui.CornerRadii.new(top_r, top_r, 0.0, 0.0))
+        corners: .Squircle
+    })
+    let slope = pal.back_top
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v =>
+        v.col("shade_at", ui.Box { w: .Fill, h: .Fill, pad: insets(0.0, back_y, 0.0, 0.0) }) { mut v =>
+            v.rect("shade", ui.Box { w: .Fill, h: .Fill, style: shade })
+        }
+        v.rect("ear", ui.Box { w: .Fixed { pt: tab_w }, h: .Fixed { pt: back_y + 6.0 * k }, style: ear })
+        v.canvas_static("slope", ui.Size { w: tab_w + 16.0 * k, h: back_y + 2.0 * k }) { mut c =>
+            // The shoulder of the tab. Inner edges are hard so the fan shows no seams.
+            let x0 = tab_w - 0.5
+            let run = 13.0 * k
+            let foot = back_y + 1.0 * k
+            let o = ui.canvas.Pt { x: x0, y: foot }
+            let prev = ui.canvas.Pt { x: x0, y: 0.0 }
+            let i: u64 = 1u64
+            while i <= 12u64 {
+                let t = i.to_f32() / 12.0
+                let ease = t * t * (3.0 - 2.0 * t)
+                let next = ui.canvas.Pt { x: x0 + run * t, y: back_y * ease }
+                c.tri_solid(prev, next, o, slope, 48u32)
+                prev = next
+                i += 1u64
+            }
+            c.tri_solid(prev, ui.canvas.Pt { x: x0 + run, y: foot }, o, slope, 56u32)
+        }
+        v.col("back_at", ui.Box { w: .Fill, h: .Fill, pad: insets(0.0, back_y, 0.0, 0.0) }) { mut v =>
+            v.rect("back", ui.Box { w: .Fill, h: .Fill, style: back })
+        }
+        if count > 1u64 {
+            v.col("far_at", ui.Box { w: .Fill, h: .Fill, pad: insets(15.0 * k, flap_y - (4.0 + 7.0 * lift) * k, 15.0 * k, 0.0) }) { mut v =>
+                // Sheets end just under the flap, so a fading folder never shows them through it.
+                v.rect("far", ui.Box { w: .Fill, h: .Fixed { pt: (10.0 + 7.0 * lift) * k }, style: sheet_far })
+            }
+        }
+        if count > 0u64 {
+            v.col("near_at", ui.Box { w: .Fill, h: .Fill, pad: insets(9.0 * k, flap_y - (1.5 + 4.0 * lift) * k, 9.0 * k, 0.0) }) { mut v =>
+                v.rect("near", ui.Box { w: .Fill, h: .Fixed { pt: (7.5 + 5.5 * lift) * k }, style: sheet_near })
+            }
+        }
+        v.col("flap_at", ui.Box { w: .Fill, h: .Fill, pad: insets(0.0, flap_y + 1.5 * lift * k, 0.0, 0.0) }) { mut v =>
+            v.stack("flap", ui.Box { w: .Fill, h: .Fill, style: flap }) { mut v =>
+                v.rect("sheen", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 * k }, style: sheen })
+                if !symbol.is_empty() {
+                    v.row("sym", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        v.system_symbol("s", symbol, 26.0 * k, 22.0 * k, 2u8, ui.IconTint.Color { color: pal.emboss })
+                    }
+                }
+            }
+        }
+    }
+}

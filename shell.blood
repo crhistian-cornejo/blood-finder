@@ -1,0 +1,192 @@
+namespace velo
+
+// Shell work, kept apart from the interface. Paths always arrive as arguments, never inside the text.
+
+/// format, final path, hidden work file, folder, names... Prints "ok<tab>path" or "fail".
+pub const SH_COMPRESS: str = r#"export LC_ALL=en_US.UTF-8
+f="$1"; d="$2"; w="$3"; cd "$4" || { echo fail; exit; }; shift 4
+i=0; n=$#
+while [ $i -lt $n ]; do a="$1"; shift; set -- "$@" "./$a"; i=$((i+1)); done
+if [ "$f" = rar ]; then
+  r=; for p in /opt/homebrew/bin/rar /usr/local/bin/rar; do [ -x "$p" ] && r="$p" && break; done
+  [ -n "$r" ] && "$r" a -r -idq "-x*.DS_Store" "$w" "$@"
+else
+  /usr/bin/bsdtar --no-mac-metadata --exclude .DS_Store -s '|^\./||' -a -cf "$w" "$@"
+fi
+if [ $? -eq 0 ] && [ -s "$w" ] && [ ! -e "$d" ] && /bin/mv -n "$w" "$d" && [ ! -e "$w" ]; then printf 'ok\t%s\n' "$d"; else /bin/rm -f "$w"; echo fail; fi"#
+
+/// archive, destination folder, name without extension, hidden work folder. Never overwrites.
+pub const SH_EXTRACT: str = r#"export LC_ALL=en_US.UTF-8
+f="$1"; d="$2"; s="$3"; t="$4"
+/bin/mkdir "$t" || { echo fail; exit; }
+case "$(printf %s "$f" | /usr/bin/tr 'A-Z' 'a-z')" in
+  *.tar.gz|*.tgz|*.tar.bz2|*.tbz|*.tbz2|*.tar.xz|*.txz|*.tar|*.zip|*.7z|*.rar|*.cab|*.iso|*.xar|*.jar|*.cpgz) /usr/bin/bsdtar -xf "$f" -C "$t" ;;
+  *.gz) /usr/bin/gunzip -c "$f" >"$t/$s" ;;
+  *.bz2) /usr/bin/bunzip2 -c "$f" >"$t/$s" ;;
+  *) false ;;
+esac
+if [ $? -ne 0 ]; then /bin/rm -rf "$t"; echo fail; exit; fi
+/bin/rm -rf "$t/__MACOSX"
+q=$(/usr/bin/xattr -p com.apple.quarantine "$f" 2>/dev/null)
+[ -n "$q" ] && /usr/bin/xattr -r -w com.apple.quarantine "$q" "$t" 2>/dev/null
+n=$(/bin/ls -A "$t" | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+if [ "$n" = 0 ]; then /bin/rmdir "$t"; echo fail; exit; fi
+if [ "$n" = 1 ]; then b=$(/bin/ls -A "$t"); from="$t/$b"; else b="$s"; from="$t"; /bin/chmod 755 "$t"; fi
+stem="$b"; ext=
+if [ -f "$from" ]; then case "$b" in ?*.*) stem="${b%.*}"; ext=".${b##*.}";; esac; fi
+to="$d/$b"; k=2
+while [ -e "$to" ] || [ -L "$to" ]; do to="$d/$stem $k$ext"; k=$((k+1)); done
+if /bin/mv -n "$from" "$to" && [ ! -e "$from" ]; then [ "$from" = "$t" ] || /bin/rmdir "$t"; printf 'ok\t%s\n' "$to"; else /bin/rm -rf "$t"; echo fail; fi"#
+
+/// copy|move, destination, sources... One "ok<tab>path" or "fail<tab>path" line each. Never overwrites.
+pub const SH_TRANSFER: str = r#"export LC_ALL=en_US.UTF-8
+m="$1"; d="$2"; shift 2
+for s in "$@"; do
+  b="${s##*/}"; p="${s%/*}"; [ -n "$p" ] || p=/
+  if [ ! -e "$s" ] && [ ! -L "$s" ]; then printf 'fail\t%s\n' "$s"; continue; fi
+  case "$d/" in "$s"/*) printf 'fail\t%s\n' "$s"; continue;; esac
+  if [ "$m" = move ] && [ "$p" = "$d" ]; then printf 'ok\t%s\n' "$s"; continue; fi
+  stem="$b"; ext=
+  if [ ! -d "$s" ]; then case "$b" in ?*.*) stem="${b%.*}"; ext=".${b##*.}";; esac; else case "$b" in ?*.app) stem="${b%.app}"; ext=.app;; esac; fi
+  t="$d/$b"; k=1
+  while [ -e "$t" ] || [ -L "$t" ]; do
+    if [ $k = 1 ]; then t="$d/$stem copia$ext"; else t="$d/$stem copia $k$ext"; fi; k=$((k+1))
+  done
+  if [ "$m" = move ]; then /bin/mv -n "$s" "$t" && [ ! -e "$s" ]; else /bin/cp -cRp "$s" "$t"; fi
+  if [ $? -eq 0 ]; then printf 'ok\t%s\n' "$t"; else [ "$m" = move ] || /bin/rm -rf "$t"; printf 'fail\t%s\n' "$s"; fi
+done"#
+
+/// path. The system `trash` tool needs no permission to control Finder; Finder is the fallback.
+pub const SH_TRASH: str = r#"case "$1" in */Library/LaunchAgents/*.plist) /bin/launchctl bootout "gui/$(/usr/bin/id -u)" "$1";; esac
+if [ -x /usr/bin/trash ]; then
+  /usr/bin/trash "$1"
+else
+  /usr/bin/osascript -e 'on run argv' -e 'set p to POSIX file (item 1 of argv)' -e 'tell application "Finder" to delete p' -e 'end run' "$1" >/dev/null
+fi
+for n in 1 2 3 4 5 6 7 8 9 10; do
+  if [ -e "$1" ] || [ -L "$1" ]; then sleep 0.2; else echo ok; exit 0; fi
+done
+echo fail"#
+
+/// path. "key<tab>value" lines.
+pub const SH_DETAILS: str = r#"f="$1"
+/usr/bin/stat -f 'created%t%SB%nmodified%t%Sm%nopened%t%Sa%nowner%t%Su%nmode%t%Sp' -t '%d/%m/%Y, %H:%M' "$f"
+[ -L "$f" ] && printf 'link\t%s\n' "$(/usr/bin/readlink "$f")"
+export LC_ALL=en_US.UTF-8
+/usr/bin/mdls -name kMDItemKind -name kMDItemPixelWidth -name kMDItemPixelHeight -name kMDItemDurationSeconds -name kMDItemVersion -name kMDItemNumberOfPages "$f" 2>/dev/null | /usr/bin/awk -F ' *= *' '$2 != "(null)" { gsub(/^"|"$/, "", $2); sub(/^kMDItem/, "", $1); print $1 "\t" $2 }'
+/usr/bin/mdls -name kMDItemWhereFroms "$f" 2>/dev/null | /usr/bin/awk -F/ '/:\/\// { print "from\t" $3; exit }'
+p="$f/Contents/Info.plist"
+if [ -f "$p" ]; then
+  printf 'bundle\t%s\n' "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$p" 2>/dev/null)"
+  x=$(/usr/bin/plutil -extract CFBundleExecutable raw -o - "$p" 2>/dev/null)
+  a=$(/usr/bin/file -b "$f/Contents/MacOS/$x" 2>/dev/null)
+  case "$a" in *arm64*x86_64*|*x86_64*arm64*) echo 'arch	Universal';; *arm64*) echo 'arch	Apple Silicon';; *x86_64*) echo 'arch	Intel';; esac
+fi"#
+
+/// home. "path id version running owner" lines.
+pub const SH_LISTAPPS: str = r#"export LC_ALL=en_US.UTF-8
+run=$(/bin/ps -axo comm=)
+for a in /Applications/*.app /Applications/*/*.app "$1"/Applications/*.app; do
+  [ -d "$a" ] && [ ! -L "$a" ] || continue
+  p="$a/Contents/Info.plist"; [ -f "$p" ] || continue
+  i=$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$p" 2>/dev/null) || i=
+  v=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$p" 2>/dev/null) || v=
+  r=0; case "$run" in *"$a/Contents/"*) r=1;; esac
+  o=u; [ -O "$a" ] || o=a
+  printf '%s\t%s\t%s\t%s\t%s\n' "$a" "$i" "$v" "$r" "$o"
+done"#
+
+/// paths...
+pub const SH_SIZES: str = r#"export LC_ALL=en_US.UTF-8
+/usr/bin/du -sk "$@""#
+
+/// home, bundle id, name, every other installed id... "kilobytes why owner path" lines.
+/// why: i = same identifier, x = longer identifier that may belong to a sibling app, n = same name.
+pub const SH_TRACES: str = r#"export LC_ALL=en_US.UTF-8
+h="$1"; id="$2"; name="$3"; shift 3
+others=$(printf '%s\n' "$@")
+L="$h/Library"
+c=$(/usr/bin/getconf DARWIN_USER_CACHE_DIR); t=$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)
+{
+  for d in "$L/Application Support" "$L/Caches" "$L/Logs" "/Library/Application Support" /Library/Caches /Library/Logs "$h/.config" "$h/.cache" "$h/.local/share"; do printf 'n\t%s\n' "$d"; done
+  for d in "$L/Preferences" "$L/Preferences/ByHost" "$L/Containers" "$L/Group Containers" "$L/Application Scripts" "$L/Saved Application State" "$L/HTTPStorages" "$L/WebKit" "$L/Cookies" "$L/LaunchAgents" "$L/Autosave Information" "$L/Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments" /Library/Preferences /Library/LaunchAgents /Library/LaunchDaemons /Library/PrivilegedHelperTools "${c%/}" "${t%/}"; do printf 'i\t%s\n' "$d"; done
+  for d in "$L/Logs/DiagnosticReports" "$L/Application Support/CrashReporter" /Library/Logs/DiagnosticReports; do printf 'r\t%s\n' "$d"; done
+} | while IFS='	' read -r m d; do
+  [ -d "$d" ] && [ ! -L "$d" ] || continue
+  /bin/ls -A "$d" 2>/dev/null | while IFS= read -r e; do printf '%s\t%s\t%s\n' "$m" "$d" "$e"; done
+done | OTHERS="$others" ID="$id" NAME="$name" /usr/bin/awk -F '\t' '
+function has(s, k,   p, off, a, b) {
+  if (k == "") return 0
+  off = 0
+  while ((p = index(substr(s, off + 1), k)) > 0) {
+    p += off
+    a = p == 1 ? "." : substr(s, p - 1, 1)
+    b = p + length(k) > length(s) ? "." : substr(s, p + length(k), 1)
+    if (a == "." && (b == "." || b == "_" && length(s) > p + length(k) + 8)) return 1
+    off = p
+  }
+  return 0
+}
+BEGIN { id = tolower(ENVIRON["ID"]); name = tolower(ENVIRON["NAME"]); n = split(tolower(ENVIRON["OTHERS"]), o, "\n") }
+{
+  s = tolower($3); why = ""
+  if ($1 == "r") { if (length(name) > 2 && (index(s, name "-20") == 1 || index(s, name "_20") == 1 || index(s, name "_") == 1 && s ~ /\.plist$/)) why = "n" }
+  else if (has(s, id)) {
+    why = "i"
+    for (j = 1; j <= n; j++) if (length(o[j]) > length(id) && has(o[j], id) && has(s, o[j])) why = ""
+    if (why == "i" && $2 !~ /\/(C|T|Caches|HTTPStorages)$/) {
+      rest = substr(s, index(s, id) + length(id))
+      if (rest != "" && rest !~ /^\.(plist|savedstate|binarycookies|sfl[0-9]*|shipit)$/ && rest !~ /^\.[0-9a-f-]*\.plist$/) why = "x"
+    }
+  } else if ($1 == "n" && length(name) > 2 && s == name) why = "n"
+  if (why != "") print why "\t" $2 "/" $3
+}' | while IFS='	' read -r w p; do
+  k=$(/usr/bin/du -sk "$p" 2>/dev/null | /usr/bin/cut -f1)
+  o=u; case "$p" in /Library/*) o=a;; esac
+  printf '%s\t%s\t%s\t%s\n' "${k:-0}" "$w" "$o" "$p"
+done
+echo end"#
+
+/// home, user, paths... macOS asks for the password; only /Library and /Applications items are moved.
+pub const SH_ADMIN: str = r#"S='T="$1/.Trash"; u="$2"; shift 2
+for p in "$@"; do
+  case "$p" in *"/../"*) continue;; /Library/*/*|/Applications/*.app) ;; *) continue;; esac
+  case "$p" in /Library/LaunchDaemons/*.plist) /bin/launchctl bootout system "$p";; esac
+  n="${p##*/}"; d="$T/$n"; [ -e "$d" ] && d="$T/$n $$"
+  [ -e "$d" ] || { /bin/mv -n "$p" "$d" && /usr/sbin/chown -Rh "$u" "$d"; }
+done; exit 0'
+/usr/bin/osascript -e 'on run a' -e 'set c to "/bin/sh -c " & quoted form of (item 1 of a) & " _"' -e 'repeat with i from 2 to count of a' -e 'set c to c & " " & quoted form of (item i of a)' -e 'end repeat' -e 'do shell script c with administrator privileges' -e 'end run' "$S" "$@" >/dev/null
+shift 2
+for p in "$@"; do if [ -e "$p" ] || [ -L "$p" ]; then printf 'fail\t%s\n' "$p"; else printf 'ok\t%s\n' "$p"; fi; done"#
+
+/// bundle id. Asks the app to close the normal way, so it can save.
+pub const SH_QUIT: str = r#"/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(a) { var l = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(a[0]); for (var i = 0; i < l.count; i++) l.objectAtIndex(i).terminate; for (var k = 0; k < 40; k++) { if ($.NSRunningApplication.runningApplicationsWithBundleIdentifier(a[0]).count == 0) return "ok"; delay(0.2) } return "busy" }' "$1""#
+
+/// paths... to the system clipboard, so Finder can paste them.
+pub const SH_COPYFILES: str = r#"/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(a) { var p = $.NSPasteboard.generalPasteboard; var u = $.NSMutableArray.alloc.init; a.forEach(function (x) { u.addObject($.NSURL.fileURLWithPath(x)) }); p.clearContents; return p.writeObjects(u) ? "ok" : "fail" }' "$@""#
+
+/// Files on the system clipboard, one path per line.
+pub const SH_PASTEFILES: str = r#"/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); function run() { var o = $.NSDictionary.dictionaryWithObjectForKey(true, "NSPasteboardURLReadingFileURLsOnlyKey"); var r = $.NSPasteboard.generalPasteboard.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL), o); var s = []; for (var i = 0; i < r.count; i++) s.push(ObjC.unwrap(r.objectAtIndex(i).path)); return s.join("\n") }'"#
+
+/// paths... One "ok<tab>from<tab>to" or "fail<tab>from" line each; `to` is the place in the Trash.
+pub const SH_TRASHMANY: str = r#"export LC_ALL=en_US.UTF-8
+for p in "$@"; do
+  t=
+  if [ -x /usr/bin/trash ]; then
+    l=$(/usr/bin/trash -v "$p" 2>/dev/null)
+    case "$l" in *'" to "'*) t="${l##*\" to \"}"; t="${t%\"*}";; esac
+  else
+    /usr/bin/osascript -e 'on run argv' -e 'set p to POSIX file (item 1 of argv)' -e 'tell application "Finder" to delete p' -e 'end run' "$p" >/dev/null
+  fi
+  r=fail
+  for n in 1 2 3 4 5 6 7 8 9 10; do
+    if [ -e "$p" ] || [ -L "$p" ]; then sleep 0.2; else r=ok; break; fi
+  done
+  printf '%s\t%s\t%s\n' "$r" "$p" "$t"
+done"#
+
+/// from-in-Trash, original path, ... Puts things back where they were, never over something new.
+pub const SH_RESTORE: str = r#"while [ $# -ge 2 ]; do
+  if [ ! -e "$2" ] && /bin/mv -n "$1" "$2" && [ -e "$2" ]; then printf 'ok\t%s\n' "$2"; else printf 'fail\t%s\n' "$2"; fi
+  shift 2
+done"#

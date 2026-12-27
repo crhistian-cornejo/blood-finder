@@ -1,0 +1,1493 @@
+namespace velo
+
+// State changes. Anything slow is a background job polled by `Tick`, so the interface never stops.
+
+fn reload_tab(mut t: FolderTab, clear_selection: bool, measure: bool) needs { std.sys.Fs } {
+    let items = list_directory(t.current_dir, t.show_hidden)
+    // Known sizes survive a refresh, so nothing flickers while folders are measured again.
+    let known = Map.new<str, u64>()
+    for e in t.entries {
+        if e.size_computed {
+            known.insert(e.path.clone(), e.size_bytes)
+        }
+    }
+    let i: u64 = 0u64
+    while i < items.len() {
+        if items[i].is_dir && known.lookup(items[i].path) is .Some(b) {
+            items[i].size_bytes = b
+            items[i].size_computed = true
+        }
+        i += 1u64
+    }
+    sort_entries(mut items, t.sort_by, t.sort_desc)
+    t.entries = move items
+    t.want_measure = measure && t.entries.len() <= 60u64
+    if clear_selection {
+        t.selected_path = ""
+    }
+}
+
+fn make_folder_tab(id: u64, dir: str) -> FolderTab needs { std.sys.Fs } {
+    let t = FolderTab { id: id, current_dir: dir.clone() }
+    reload_tab(mut t, true, true)
+    return t
+}
+
+fn active_tab_dir(p: PaneState) -> str {
+    if p.tabs.len() == 0u64 {
+        return ""
+    }
+    let idx = safe_tab_idx(p)
+    return p.tabs[idx].current_dir.clone()
+}
+
+fn active_tab_selected(p: PaneState) -> Option<FileEntry> {
+    if p.tabs.len() == 0u64 {
+        return .None
+    }
+    let idx = safe_tab_idx(p)
+    let sel = p.tabs[idx].selected_path
+    if sel.is_empty() {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < p.tabs[idx].entries.len() {
+        if p.tabs[idx].entries[i].path == sel {
+            return .Some(p.tabs[idx].entries[i].clone())
+        }
+        i += 1u64
+    }
+    return .None
+}
+
+fn pane_navigate(mut p: PaneState, path: str) -> bool needs { std.sys.Fs } {
+    let ok = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !ok || p.tabs.len() == 0u64 {
+        return false
+    }
+    let idx = safe_tab_idx(p)
+    if !p.tabs[idx].current_dir.is_empty() && p.tabs[idx].current_dir != path {
+        p.tabs[idx].history_back.push(p.tabs[idx].current_dir.clone())
+        p.tabs[idx].history_fwd.clear()
+    }
+    p.tabs[idx].current_dir = path.clone()
+    p.tabs[idx].search_query = ""
+    p.tabs[idx].kind_lens_on = false
+    p.tabs[idx].kind_lens_id = ""
+    reload_tab(mut p.tabs[idx], true, true)
+    return true
+}
+
+fn pane_go_back(mut p: PaneState) needs { std.sys.Fs } {
+    if p.tabs.len() == 0u64 { return }
+    let idx = safe_tab_idx(p)
+    if p.tabs[idx].history_back.len() == 0u64 { return }
+    let prev = p.tabs[idx].history_back.pop() catch { NotFound { .. } => return }
+    p.tabs[idx].history_fwd.push(p.tabs[idx].current_dir.clone())
+    p.tabs[idx].current_dir = prev
+    p.tabs[idx].search_query = ""
+    p.tabs[idx].kind_lens_on = false
+    p.tabs[idx].kind_lens_id = ""
+    reload_tab(mut p.tabs[idx], true, true)
+}
+
+fn pane_go_forward(mut p: PaneState) needs { std.sys.Fs } {
+    if p.tabs.len() == 0u64 { return }
+    let idx = safe_tab_idx(p)
+    if p.tabs[idx].history_fwd.len() == 0u64 { return }
+    let nxt = p.tabs[idx].history_fwd.pop() catch { NotFound { .. } => return }
+    p.tabs[idx].history_back.push(p.tabs[idx].current_dir.clone())
+    p.tabs[idx].current_dir = nxt
+    p.tabs[idx].search_query = ""
+    p.tabs[idx].kind_lens_on = false
+    p.tabs[idx].kind_lens_id = ""
+    reload_tab(mut p.tabs[idx], true, true)
+}
+
+fn pane_go_up(mut p: PaneState) needs { std.sys.Fs } {
+    if p.tabs.len() == 0u64 { return }
+    let idx = safe_tab_idx(p)
+    let cur = p.tabs[idx].current_dir.clone()
+    if cur == "/" || cur.is_empty() { return }
+    let parent = std.path.parent(cur) catch { NotFound { .. } => "/" }
+    let target = if parent.is_empty() { "/" } else { parent }
+    if target != cur {
+        let _ = pane_navigate(mut p, target)
+    }
+}
+
+fn pane_add_tab(mut p: PaneState, tab_id: u64, dir: str) -> bool needs { std.sys.Fs } {
+    let ok = std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false }
+    if !ok {
+        return false
+    }
+    let t = make_folder_tab(tab_id, dir)
+    p.tabs.push(move t)
+    p.active_tab = p.tabs.len() - 1u64
+    return true
+}
+
+fn pane_close_tab(mut p: PaneState, tab_idx: u64) -> bool {
+    if p.tabs.len() <= 1u64 || tab_idx >= p.tabs.len() {
+        return false
+    }
+    let _removed = p.tabs.remove(tab_idx) catch { NotFound { .. } => return false }
+    if p.active_tab >= p.tabs.len() {
+        p.active_tab = p.tabs.len() - 1u64
+    } else if tab_idx < p.active_tab && p.active_tab > 0u64 {
+        p.active_tab -= 1u64
+    }
+    return true
+}
+
+fn pane_set_sort(mut p: PaneState, by: SortBy) {
+    if p.tabs.len() == 0u64 { return }
+    let idx = safe_tab_idx(p)
+    if p.tabs[idx].sort_by == by {
+        p.tabs[idx].sort_desc = !p.tabs[idx].sort_desc
+    } else {
+        p.tabs[idx].sort_by = by
+        p.tabs[idx].sort_desc = by is .Size
+    }
+    let by_now = p.tabs[idx].sort_by
+    let desc_now = p.tabs[idx].sort_desc
+    sort_entries(mut p.tabs[idx].entries, by_now, desc_now)
+}
+
+/// Runs `change` on the tab in front of one pane.
+fn on_tab(mut s: AppState, side: PaneSide, change: |mut FolderTab| -> ()) {
+    match side {
+        .Left => {
+            let i = safe_tab_idx(s.left_pane)
+            if i < s.left_pane.tabs.len() { change(mut s.left_pane.tabs[i]) }
+        }
+        .Right => {
+            let i = safe_tab_idx(s.right_pane)
+            if i < s.right_pane.tabs.len() { change(mut s.right_pane.tabs[i]) }
+        }
+    }
+}
+
+/// Runs `change` on every open tab.
+fn on_all_tabs(mut s: AppState, change: |mut FolderTab| -> ()) {
+    let i: u64 = 0u64
+    while i < s.left_pane.tabs.len() {
+        change(mut s.left_pane.tabs[i])
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < s.right_pane.tabs.len() {
+        change(mut s.right_pane.tabs[j])
+        j += 1u64
+    }
+}
+
+fn side_dir(s: AppState, side: PaneSide) -> str {
+    match side {
+        .Left => active_tab_dir(s.left_pane)
+        .Right => active_tab_dir(s.right_pane)
+    }
+}
+
+fn side_selected(s: AppState, side: PaneSide) -> Option<FileEntry> {
+    match side {
+        .Left => active_tab_selected(s.left_pane)
+        .Right => active_tab_selected(s.right_pane)
+    }
+}
+
+fn side_open(mut s: AppState, side: PaneSide, path: str) -> bool needs { std.sys.Fs } {
+    s.search_open = false
+    match side {
+        .Left => pane_navigate(mut s.left_pane, path)
+        .Right => pane_navigate(mut s.right_pane, path)
+    }
+}
+
+fn side_refresh(mut s: AppState, side: PaneSide, select: str) needs { std.sys.Fs } {
+    match side {
+        .Left => {
+            let i = safe_tab_idx(s.left_pane)
+            if i < s.left_pane.tabs.len() {
+                reload_tab(mut s.left_pane.tabs[i], false, true)
+                if !select.is_empty() { s.left_pane.tabs[i].selected_path = select.clone() }
+            }
+        }
+        .Right => {
+            let i = safe_tab_idx(s.right_pane)
+            if i < s.right_pane.tabs.len() {
+                reload_tab(mut s.right_pane.tabs[i], false, true)
+                if !select.is_empty() { s.right_pane.tabs[i].selected_path = select.clone() }
+            }
+        }
+    }
+}
+
+fn add_tab(mut s: AppState, side: PaneSide, dir: str) -> bool needs { std.sys.Fs } {
+    let id = s.next_tab_id
+    s.next_tab_id += 1u64
+    match side {
+        .Left => pane_add_tab(mut s.left_pane, id, dir)
+        .Right => pane_add_tab(mut s.right_pane, id, dir)
+    }
+}
+
+fn toast(mut s: AppState, text: str, is_err: bool) {
+    s.toast_msg = text.clone()
+    s.toast_is_err = is_err
+    s.toast_undo = false
+    s.toast_rev += 1u64
+}
+
+// ============================================================================
+// BACKGROUND JOBS
+// ============================================================================
+
+const TICK_MS: u64 = 80u64
+
+fn ticks_of(ms: u64) -> u64 {
+    return ms / TICK_MS
+}
+
+fn start_job(mut s: AppState, kind: JobKind, path: str, label: str, tab_id: u64, limit_ms: u64) -> bool needs { std.sys.Process } {
+    return start_job_with(mut s, kind, path, [path.clone()], label, tab_id, limit_ms, "")
+}
+
+fn start_job_with(mut s: AppState, kind: JobKind, path: str, args: Vec<str>, label: str, tab_id: u64, limit_ms: u64, work: str) -> bool needs { std.sys.Process } {
+    if s.tmp_dir.is_empty() {
+        s.tmp_dir = make_tmp_dir()
+        if s.tmp_dir.is_empty() {
+            return false
+        }
+    }
+    let id = s.next_job
+    s.next_job += 1u64
+    let out = "${s.tmp_dir}/job$id"
+    if !launch_job(kind, out, args) {
+        return false
+    }
+    s.jobs.push(Job { id: id, kind: kind, out: out, path: path.clone(), label: label.clone(), tab_id: tab_id, limit: ticks_of(limit_ms), args: args.clone(), work: work.clone() })
+    return true
+}
+
+/// Starts the measurements that listings asked for and drops the ones nobody looks at any more.
+fn sync_measures(mut s: AppState) needs { std.sys.Process } {
+    let want: Vec<(u64, str)> = []
+    let live: Vec<(u64, str)> = []
+    let home = s.home_dir.clone()
+    on_all_tabs(mut s) { mut t =>
+        live.push((t.id, t.current_dir.clone()))
+        if t.want_measure {
+            t.want_measure = false
+            // The whole home or disk would read private folders and take minutes: only on request.
+            if t.current_dir != home && t.current_dir != "/" && t.current_dir != "/Users" {
+                want.push((t.id, t.current_dir.clone()))
+            }
+        }
+    }
+    let kept: Vec<Job> = []
+    for j in s.jobs {
+        let stale = false
+        if j.kind is .Measure {
+            stale = true
+            for l in live {
+                if l.0 == j.tab_id && l.1 == j.path { stale = false }
+            }
+            for w in want {
+                if w.0 == j.tab_id { stale = true }
+            }
+        }
+        if stale { cancel_job(j.out) } else { kept.push(j.clone()) }
+    }
+    s.jobs = move kept
+    for w in want {
+        let _ = start_job(mut s, .Measure, w.1, "", w.0, 40_000u64)
+    }
+    let busy: Vec<u64> = []
+    for j in s.jobs {
+        if j.kind is .Measure { busy.push(j.tab_id) }
+    }
+    on_all_tabs(mut s) { mut t => t.measuring = busy.contains(t.id) }
+}
+
+fn keep_ticking(mut s: AppState, mut cmds: ui.Cmds<Msg>) {
+    if s.jobs.len() > 0u64 && !s.ticking {
+        s.ticking = true
+        cmds.after(std.time.Duration { ns: 80_000_000i64 }, Msg.Tick)
+    }
+}
+
+fn poll_jobs(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    let jobs = s.jobs.clone()
+    s.jobs = []
+    let left: Vec<Job> = []
+    for j in jobs {
+        let one = j.clone()
+        one.ticks += 1u64
+        if (one.kind is .Compress) && one.ticks % 4u64 == 0u64 { one.bytes = size_now(one.work) }
+        // Cleaning steps stay on screen long enough to be read.
+        let soon = (one.kind is .Clean || one.kind is .Trash || one.kind is .TrashMany) && one.ticks < ticks_of(420u64)
+        let done: Option<str> = if soon { .None } else { job_result(one.out) }
+        match move done {
+            .Some(text) => finish_job(mut s, one, text)
+            .None => {
+                if one.limit > 0u64 && one.ticks >= one.limit {
+                    cancel_job(one.out)
+                    finish_job(mut s, one, "")
+                } else {
+                    left.push(move one)
+                }
+            }
+        }
+    }
+    // Jobs started while finishing others are already in the state.
+    for j in s.jobs { left.push(j.clone()) }
+    s.jobs = move left
+}
+
+fn finish_job(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Process } {
+    match j.kind {
+        .Measure => {
+            on_all_tabs(mut s) { mut t =>
+                if t.id == j.tab_id && t.current_dir == j.path && !text.is_empty() {
+                    apply_folder_sizes(text, mut t.entries)
+                    t.dir_sizes_loaded = true
+                    sort_entries(mut t.entries, t.sort_by, t.sort_desc)
+                }
+            }
+        }
+        .ScanItem => {
+            let i: u64 = 0u64
+            while i < s.clean_categories.len() {
+                if s.clean_categories[i].path == j.path {
+                    let (bytes, count) = parse_size_count(text)
+                    s.clean_categories[i].pending = false
+                    s.clean_categories[i].denied = text.trim() == "denied"
+                    s.clean_categories[i].size_bytes = bytes
+                    s.clean_categories[i].item_count = count
+                    if bytes == 0u64 { s.clean_categories[i].selected = false }
+                }
+                i += 1u64
+            }
+        }
+        .ScanCloud => {
+            let (avail, items, local_b, local_c, cloud_c) = scan_icloud(s.icloud_dir, text)
+            s.icloud_available = avail
+            s.icloud_items = move items
+            s.icloud_local_bytes = local_b
+            s.icloud_local_count = local_c
+            s.icloud_cloud_only_count = cloud_c
+            s.icloud_scanned = true
+            s.icloud_loading = false
+        }
+        .Clean => finish_clean_step(mut s, j, text)
+        .Trash => {
+            if s.clean.active && s.clean.at < s.clean.steps.len() && s.clean.steps[s.clean.at].path == j.path {
+                finish_clean_step(mut s, j, text)
+            } else {
+                finish_removal_step(mut s, j, text)
+            }
+        }
+        .TrashMany => finish_trash(mut s, j, text)
+        .Admin => finish_removal_step(mut s, j, text)
+        .Quit => finish_quit(mut s, j, text)
+        .ListApps => finish_apps(mut s, text)
+        .AppSizes => finish_app_sizes(mut s, text)
+        .Traces => finish_traces(mut s, j, text)
+        .Restore => finish_restore(mut s, j, text)
+        .Compress => finish_pack(mut s, j, text)
+        .Extract => finish_pack(mut s, j, text)
+        .Transfer => finish_transfer(mut s, j, text)
+        .Details => finish_details(mut s, j, text)
+        .Hash => if s.info.path == j.path {
+            s.info.hash = text.trim()
+            s.info.hashing = false
+        }
+        .PasteFiles => finish_paste(mut s, j, text)
+        .CopyFiles => if text.trim() != "ok" { toast(mut s, "No se pudo copiar", true) }
+        .Forget => {}
+        .Evict => {
+            s.evicting_path = ""
+            if text.trim() == "ok" {
+                let i: u64 = 0u64
+                while i < s.icloud_items.len() {
+                    if s.icloud_items[i].path == j.path && !s.icloud_items[i].is_cloud_only {
+                        let b = s.icloud_items[i].size_bytes
+                        s.icloud_items[i].is_cloud_only = true
+                        s.icloud_local_bytes = if s.icloud_local_bytes > b { s.icloud_local_bytes - b } else { 0u64 }
+                        if s.icloud_local_count > 0u64 { s.icloud_local_count -= 1u64 }
+                        s.icloud_cloud_only_count += 1u64
+                    }
+                    i += 1u64
+                }
+                s.disk = scan_disk_stats()
+                toast(mut s, "Copia local de «${j.label}» quitada", false)
+            } else {
+                toast(mut s, "macOS no dejó quitar la copia de «${j.label}»", true)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// CLEANING
+// ============================================================================
+
+fn start_scan(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    if s.clean.active { return }
+    s.disk = scan_disk_stats()
+    let (cats, heavy) = scan_mac_cleaner(s.home_dir)
+    s.clean_categories = move cats
+    s.heavy_downloads = move heavy
+    s.clean = CleanRun {}
+    s.clean_scanned = true
+    let paths: Vec<str> = []
+    for c in s.clean_categories { paths.push(c.path.clone()) }
+    for p in paths {
+        if !start_job(mut s, .ScanItem, p, "", 0u64, 60_000u64) {
+            let i: u64 = 0u64
+            while i < s.clean_categories.len() {
+                if s.clean_categories[i].path == p { s.clean_categories[i].pending = false }
+                i += 1u64
+            }
+        }
+    }
+}
+
+fn begin_clean(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    let run = CleanRun { active: true }
+    let i: u64 = 0u64
+    while i < s.clean_categories.len() {
+        if s.clean_categories[i].selected && s.clean_categories[i].size_bytes > 0u64 {
+            s.clean_categories[i].phase = .Queued
+            run.steps.push(CleanStep { is_category: true, path: s.clean_categories[i].path.clone(), bytes: s.clean_categories[i].size_bytes })
+        }
+        i += 1u64
+    }
+    // Downloads go last: emptying the Trash must never take them with it.
+    let j: u64 = 0u64
+    while j < s.heavy_downloads.len() {
+        if s.heavy_downloads[j].selected {
+            s.heavy_downloads[j].phase = .Queued
+            run.steps.push(CleanStep { is_category: false, path: s.heavy_downloads[j].path.clone(), bytes: s.heavy_downloads[j].size_bytes })
+        }
+        j += 1u64
+    }
+    if run.steps.len() == 0u64 { return }
+    s.clean = move run
+    run_clean_step(mut s)
+}
+
+fn set_phase(mut s: AppState, path: str, phase: CleanPhase) {
+    let i: u64 = 0u64
+    while i < s.clean_categories.len() {
+        if s.clean_categories[i].path == path { s.clean_categories[i].phase = phase }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < s.heavy_downloads.len() {
+        if s.heavy_downloads[j].path == path { s.heavy_downloads[j].phase = phase }
+        j += 1u64
+    }
+}
+
+/// Only folders the scanner itself listed, inside the home folder, are ever emptied.
+fn may_empty(s: AppState, path: str) -> bool {
+    if s.home_dir.len() < 2u64 || !path.starts_with("${s.home_dir}/") || path.contains("/../") {
+        return false
+    }
+    let rest = path[s.home_dir.len()..path.len()].clone()
+    return rest == "/Library/Caches" || rest == "/Library/Logs" || rest == "/Library/Developer/Xcode/DerivedData"
+        || rest == "/.cache" || rest == "/.Trash"
+}
+
+fn run_clean_step(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    while s.clean.at < s.clean.steps.len() && !s.clean.stopping {
+        let step = s.clean.steps[s.clean.at].clone()
+        let ok = if step.is_category {
+            may_empty(s, step.path) && start_job(mut s, .Clean, step.path, "", 0u64, 0u64)
+        } else {
+            start_job(mut s, .Trash, step.path, "", 0u64, 30_000u64)
+        }
+        if ok {
+            set_phase(mut s, step.path, .Working)
+            return
+        }
+        set_phase(mut s, step.path, .Failed)
+        s.clean.failed += 1u64
+        s.clean.at += 1u64
+    }
+    // Finished or stopped: whatever was still waiting goes back to normal.
+    let i: u64 = 0u64
+    while i < s.clean_categories.len() {
+        if s.clean_categories[i].phase is .Queued { s.clean_categories[i].phase = .Idle }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < s.heavy_downloads.len() {
+        if s.heavy_downloads[j].phase is .Queued { s.heavy_downloads[j].phase = .Idle }
+        j += 1u64
+    }
+    s.clean.active = false
+    s.clean.finished = true
+    s.disk = scan_disk_stats()
+    side_refresh(mut s, .Left, "")
+}
+
+fn finish_clean_step(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Process } {
+    if !s.clean.active || s.clean.at >= s.clean.steps.len() { return }
+    let step = s.clean.steps[s.clean.at].clone()
+    if step.is_category {
+        let (left, count) = parse_size_count(text)
+        let i: u64 = 0u64
+        while i < s.clean_categories.len() {
+            if s.clean_categories[i].path == step.path {
+                s.clean_categories[i].size_bytes = left
+                s.clean_categories[i].item_count = count
+                s.clean_categories[i].selected = false
+            }
+            i += 1u64
+        }
+        if left < step.bytes {
+            s.clean.freed += step.bytes - left
+            set_phase(mut s, step.path, .Done)
+        } else {
+            s.clean.failed += 1u64
+            set_phase(mut s, step.path, .Failed)
+        }
+    } else if text.trim() == "ok" {
+        s.clean.moved += step.bytes
+        let kept: Vec<HeavyDownload> = []
+        for d in s.heavy_downloads {
+            if d.path != j.path { kept.push(d.clone()) }
+        }
+        s.heavy_downloads = move kept
+    } else {
+        s.clean.failed += 1u64
+        set_phase(mut s, step.path, .Failed)
+    }
+    s.clean.at += 1u64
+    run_clean_step(mut s)
+}
+
+fn start_cloud_scan(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    if s.icloud_loading { return }
+    let there = std.sys.Fs.exists(s.icloud_dir) catch { std.sys.IoError { .. } => false }
+    let dir = s.icloud_dir.clone()
+    s.icloud_loading = there && start_job(mut s, .ScanCloud, dir, "", 0u64, 20_000u64)
+    if !s.icloud_loading {
+        s.icloud_available = false
+        s.icloud_scanned = true
+    }
+}
+
+fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = get_home_dir()
+    let icloud = "$home/Library/Mobile Documents/com~apple~CloudDocs"
+    let start_dir = if std.sys.Fs.exists("$home/Downloads") catch { std.sys.IoError { .. } => false } {
+        "$home/Downloads"
+    } else {
+        home.clone()
+    }
+    let favs = build_favorites(home, icloud)
+    let disk = scan_disk_stats()
+    let sys_dark = detect_system_dark()
+
+    let s = AppState {
+        tab: .Folders
+        theme: if sys_dark { .Oscuro } else { .Claro }
+        liquid_glass: true
+        home_dir: home.clone()
+        icloud_dir: icloud.clone()
+        disk: disk
+        favorites: move favs
+    }
+
+    let t = FolderTab { id: s.next_tab_id, current_dir: start_dir }
+    s.next_tab_id += 1u64
+    s.left_pane.tabs.push(move t)
+    s.opening = true
+    s.has_rar = path_exists("/opt/homebrew/bin/rar") || path_exists("/usr/local/bin/rar")
+    s.tree = seed_tree(home, icloud)
+    return s
+}
+
+/// Reads the first folder. macOS may stop here to ask for access, with the window already up.
+fn load_first(mut s: AppState) needs { std.sys.Fs } {
+    if !s.opening { return }
+    s.opening = false
+    on_tab(mut s, .Left) { mut t => reload_tab(mut t, false, true) }
+}
+
+fn sync_preview(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    let pane = match s.active_pane {
+        .Left => s.left_pane
+        .Right => if s.split_enabled { s.right_pane } else { s.left_pane }
+    }
+    match active_tab_selected(pane) {
+        .Some(e) => {
+            if s.preview_path == e.path {
+                return
+            }
+            s.preview_path = e.path.clone()
+            s.preview_body = read_text_preview(e.path, e.ext, e.is_dir)
+        }
+        .None => {
+            s.preview_path = ""
+            s.preview_body = ""
+        }
+    }
+}
+
+fn open_split(mut s: AppState) needs { std.sys.Fs } {
+    if s.right_pane.tabs.len() == 0u64 {
+        // A second place to copy to: the home folder, or Documents when home is already open.
+        let docs = "${s.home_dir}/Documents"
+        let taken = side_dir(s, .Left) == s.home_dir
+        let there = std.sys.Fs.exists(docs) catch { std.sys.IoError { .. } => false }
+        let _ = add_tab(mut s, .Right, if taken && there { docs } else { s.home_dir.clone() })
+    }
+    s.split_enabled = true
+    s.active_pane = .Right
+}
+
+fn close_split(mut s: AppState) {
+    s.split_enabled = false
+    s.active_pane = .Left
+}
+
+fn close_tab(mut s: AppState, side: PaneSide, ix: u64) {
+    match side {
+        .Left => { let _ = pane_close_tab(mut s.left_pane, ix) }
+        .Right => if s.right_pane.tabs.len() <= 1u64 {
+            close_split(mut s)
+        } else {
+            let _ = pane_close_tab(mut s.right_pane, ix)
+        }
+    }
+}
+
+const SEARCH_AT: str = "app_root/shell/stage/folders/bar/search/q"
+const NAME_AT: str = "app_root/sheet_layer/sheet/well/name"
+
+fn focus_field(path: str, mut cmds: ui.Cmds<Msg>) {
+    let at = path.split("/")
+    let id = ui.key(at[0u64])
+    let i: u64 = 1u64
+    while i < at.len() {
+        id = id.child(at[i])
+        i += 1u64
+    }
+    cmds.focus(id)
+}
+
+/// Applies a message, then settles what it left pending: previews, jobs, toasts.
+pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    // The background only needs its own clock.
+    if msg is .ArtTick {
+        s.art_ticking = false
+        s.art_ms += ART_STEP_MS
+        keep_art(mut s, mut cmds)
+        return
+    }
+    let toast_before = s.toast_rev
+    handle_msg(mut s, move msg, mut cmds)
+    sync_preview(mut s)
+    sync_marks(mut s)
+    sync_details(mut s)
+    sync_measures(mut s)
+    save_prefs(mut s)
+    keep_art(mut s, mut cmds)
+    keep_ticking(mut s, mut cmds)
+    if s.toast_rev != toast_before {
+        let hold: i64 = if s.toast_is_err || s.toast_undo { 5_000_000_000i64 } else { 2_600_000_000i64 }
+        cmds.after(std.time.Duration { ns: hold }, Msg.ExpireToast { rev: s.toast_rev })
+    }
+}
+
+fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    match move msg {
+        .Noop => {}
+        .Arrive => { cmds.after(std.time.Duration { ns: 80_000_000i64 }, Msg.LoadFirst) }
+        .LoadFirst => { load_first(mut s) }
+        .ArtTick => {}
+        .Tick => {
+            s.ticking = false
+            poll_jobs(mut s)
+        }
+
+        // ---- Places and appearance ----
+        .SwitchTab { tab } => {
+            s.tab = tab
+            s.options_open = false
+            if tab is .Cleaner && !s.clean_scanned {
+                start_scan(mut s)
+            } else if tab is .Apps && !s.apps_loaded {
+                start_apps(mut s)
+            } else if tab is .ICloud && !s.icloud_scanned {
+                start_cloud_scan(mut s)
+            }
+        }
+        .SetTheme { theme } => {
+            s.theme = theme
+            s.theme_auto = false
+        }
+        .ToggleLiquidGlass => s.liquid_glass = !s.liquid_glass
+        .ToggleAppearance => {
+            s.appearance_open = !s.appearance_open
+            s.options_open = false
+        }
+        .ToggleOptions => {
+            s.options_open = !s.options_open
+            s.appearance_open = false
+        }
+        .CloseOverlays => {
+            s.options_open = false
+            s.appearance_open = false
+            s.menu.open = false
+        }
+        .SetSidebar { open } => s.sidebar = if open { .Open } else { .Closed }
+        .ToggleTreeSection => s.tree_open = !s.tree_open
+        .SetInspector { open } => s.show_inspector = open
+
+        // ---- Panes and tabs ----
+        .ToggleSplitView => {
+            s.tab = .Folders
+            s.options_open = false
+            if s.split_enabled { close_split(mut s) } else { open_split(mut s) }
+        }
+        .FocusPane { pane } => if pane is .Left || s.split_enabled { s.active_pane = pane }
+        .SwitchActivePane => if s.split_enabled { s.active_pane = other_pane(s.active_pane) }
+        .SwapPanes => {
+            s.options_open = false
+            if s.split_enabled {
+                let left = s.left_pane.clone()
+                s.left_pane = s.right_pane.clone()
+                s.right_pane = move left
+                s.active_pane = other_pane(s.active_pane)
+            }
+        }
+        .SyncOtherPane => {
+            s.options_open = false
+            let dir = side_dir(s, s.active_pane)
+            if s.split_enabled && !dir.is_empty() {
+                let _ = side_open(mut s, other_pane(s.active_pane), dir)
+            }
+        }
+        .SelectTab { pane, tab_idx } => {
+            s.active_pane = pane
+            match pane {
+                .Left => if tab_idx < s.left_pane.tabs.len() { s.left_pane.active_tab = tab_idx }
+                .Right => if tab_idx < s.right_pane.tabs.len() { s.right_pane.active_tab = tab_idx }
+            }
+        }
+        .NewTab { pane, path } => {
+            s.active_pane = pane
+            let dir = if path.is_empty() { side_dir(s, pane) } else { path }
+            if !add_tab(mut s, pane, dir) { toast(mut s, "No se pudo abrir la pestaña", true) }
+        }
+        .NewTabActive => {
+            s.options_open = false
+            let side = live_side(s)
+            let _ = add_tab(mut s, side, side_dir(s, side))
+        }
+        .CloseTab { pane, tab_idx } => close_tab(mut s, pane, tab_idx)
+        .CloseActiveTab => {
+            let side = live_side(s)
+            let ix = match side {
+                .Left => safe_tab_idx(s.left_pane)
+                .Right => safe_tab_idx(s.right_pane)
+            }
+            close_tab(mut s, side, ix)
+        }
+        .OpenInNewTab { pane, path } => {
+            s.tab = .Folders
+            s.active_pane = pane
+            if !add_tab(mut s, pane, path) { toast(mut s, "No se pudo abrir la pestaña", true) }
+        }
+        .CopyToOtherPane => to_other_pane(mut s, false)
+        .MoveToOtherPane => to_other_pane(mut s, true)
+
+        // ---- Folders ----
+        .OpenDir { path } => {
+            s.tab = .Folders
+            let side = live_side(s)
+            if !side_open(mut s, side, path) { toast(mut s, "No se pudo abrir la carpeta", true) }
+        }
+        .OpenDirIn { pane, path } => {
+            s.tab = .Folders
+            s.active_pane = pane
+            if !side_open(mut s, pane, path) { toast(mut s, "No se pudo abrir la carpeta", true) }
+        }
+        .GoBack { pane } => {
+            s.active_pane = pane
+            match pane {
+                .Left => pane_go_back(mut s.left_pane)
+                .Right => pane_go_back(mut s.right_pane)
+            }
+        }
+        .GoForward { pane } => {
+            s.active_pane = pane
+            match pane {
+                .Left => pane_go_forward(mut s.left_pane)
+                .Right => pane_go_forward(mut s.right_pane)
+            }
+        }
+        .GoUp { pane } => {
+            s.active_pane = pane
+            match pane {
+                .Left => pane_go_up(mut s.left_pane)
+                .Right => pane_go_up(mut s.right_pane)
+            }
+        }
+        .RefreshDir => match s.tab {
+            .Folders => {
+                s.disk = scan_disk_stats()
+                side_refresh(mut s, .Left, "")
+                if s.split_enabled { side_refresh(mut s, .Right, "") }
+            }
+            .Cleaner => start_scan(mut s)
+            .Apps => start_apps(mut s)
+            .ICloud => start_cloud_scan(mut s)
+        }
+        .MeasureFolderSizes { pane } => {
+            s.options_open = false
+            let dir = side_dir(s, pane)
+            let id: u64 = 0u64
+            on_tab(mut s, pane) { mut t =>
+                id = t.id
+                t.sort_by = .Size
+                t.sort_desc = true
+            }
+            let busy = false
+            for j in s.jobs {
+                if j.kind is .Measure && j.tab_id == id { busy = true }
+            }
+            if !busy { let _ = start_job(mut s, .Measure, dir, "", id, 120_000u64) }
+        }
+        .SelectEntry { pane, path } => {
+            s.active_pane = pane
+            on_tab(mut s, pane) { mut t =>
+                t.selected_path = path.clone()
+                t.marked = []
+            }
+        }
+        .SelectOnly { pane, path } => on_tab(mut s, pane) { mut t =>
+            t.selected_path = path.clone()
+            t.marked = []
+        }
+        .ClearSelection { pane } => on_tab(mut s, pane) { mut t => t.selected_path = "" }
+        .OpenSelectedOrEntry { pane, path, is_dir } => activate_entry(mut s, pane, path, is_dir)
+        .OpenActive => {
+            let side = live_side(s)
+            if side_selected(s, side) is .Some(e) { activate_entry(mut s, side, e.path.clone(), e.is_dir) }
+        }
+        .OpenSearch => {
+            s.search_open = true
+            focus_field(SEARCH_AT, mut cmds)
+        }
+        .SetSearch { pane, query } => {
+            s.search_open = true
+            on_tab(mut s, pane) { mut t => t.search_query = query.clone() }
+        }
+        .ClearSearch { pane } => {
+            s.search_open = false
+            on_tab(mut s, pane) { mut t => t.search_query = "" }
+        }
+        .SetSort { pane, by } => {
+            s.active_pane = pane
+            match pane {
+                .Left => pane_set_sort(mut s.left_pane, by)
+                .Right => pane_set_sort(mut s.right_pane, by)
+            }
+        }
+        .ChooseSort { pane, by } => on_tab(mut s, pane) { mut t =>
+            if t.sort_by != by {
+                t.sort_by = by
+                t.sort_desc = by is .Size
+                sort_entries(mut t.entries, by, by is .Size)
+            }
+        }
+        .FlipSort { pane } => on_tab(mut s, pane) { mut t =>
+            t.sort_desc = !t.sort_desc
+            sort_entries(mut t.entries, t.sort_by, t.sort_desc)
+        }
+        .SetViewMode { pane, mode } => on_tab(mut s, pane) { mut t => t.view_mode = mode }
+        .ToggleHidden { pane } => {
+            on_tab(mut s, pane) { mut t => t.show_hidden = !t.show_hidden }
+            side_refresh(mut s, pane, "")
+        }
+        .ToggleTree { path } => s.tree = toggle_tree(s.tree.clone(), path)
+        .ShowInPane { path } => {
+            s.tab = .Folders
+            let parent = std.path.parent(path) catch { NotFound { .. } => "/" }
+            let side = live_side(s)
+            if side_open(mut s, side, if parent.is_empty() { "/" } else { parent }) {
+                on_tab(mut s, side) { mut t => t.selected_path = path.clone() }
+            } else {
+                toast(mut s, "No se pudo mostrar el elemento", true)
+            }
+        }
+        .OpenKind { pane, bucket } => {
+            s.active_pane = pane
+            on_tab(mut s, pane) { mut t =>
+                t.kind_lens_on = true
+                t.kind_lens_id = bucket.clone()
+                t.selected_path = ""
+            }
+        }
+        .ClearKind { pane } => on_tab(mut s, pane) { mut t =>
+            t.kind_lens_on = false
+            t.kind_lens_id = ""
+            t.selected_path = ""
+        }
+        .ToggleGroupKind { pane } => on_tab(mut s, pane) { mut t =>
+            t.group_by_kind = !t.group_by_kind
+            t.kind_lens_on = false
+            t.kind_lens_id = ""
+        }
+        .RevealPath { path } => if !reveal_in_finder(path) { toast(mut s, "Finder no respondió", true) }
+        .OpenExternal { path } => if !open_external(path) { toast(mut s, "No se pudo abrir", true) }
+        .CopyPath { path } => {
+            let ok = copy_to_clipboard(path)
+            toast(mut s, if ok { "Ruta copiada" } else { "No se pudo copiar la ruta" }, !ok)
+        }
+
+        // ---- Naming ----
+        .StartNewFolder => {
+            s.options_open = false
+            s.menu.open = false
+            s.naming = .NewFolder
+            s.name_draft = "Carpeta nueva"
+            focus_field(NAME_AT, mut cmds)
+        }
+        .StartRename => if side_selected(s, live_side(s)) is .Some(e) {
+            s.menu.open = false
+            s.naming = .Rename
+            s.name_draft = e.name.clone()
+            focus_field(NAME_AT, mut cmds)
+        }
+        .SetNameDraft { name } => s.name_draft = name
+        .CommitName => commit_name(mut s)
+
+        // ---- Trash ----
+        .AskTrashActive => {
+            s.menu.open = false
+            let picked = picked_here(s)
+            if s.leaving.len() == 0u64 && picked.len() > 0u64 {
+                let paths: Vec<str> = []
+                for e in picked { paths.push(e.path.clone()) }
+                s.confirm = .TrashPaths { paths: paths, label: many_label(picked) }
+            }
+        }
+
+        // ---- Cleaner ----
+        .ScanMacCleaner => start_scan(mut s)
+        .ToggleCleanCategory { idx } => if idx < s.clean_categories.len() && !s.clean.active {
+            s.clean_categories[idx].selected = !s.clean_categories[idx].selected
+        }
+        .ToggleHeavyDownload { idx } => if idx < s.heavy_downloads.len() && !s.clean.active {
+            s.heavy_downloads[idx].selected = !s.heavy_downloads[idx].selected
+        }
+        .SelectAllSafeClean => {
+            let i: u64 = 0u64
+            while i < s.clean_categories.len() {
+                s.clean_categories[i].selected = s.clean_categories[i].safe_auto && s.clean_categories[i].size_bytes > 0u64
+                i += 1u64
+            }
+        }
+        .AskCleanMac => if selected_clean_count(s) > 0u64 && !s.clean.active { s.confirm = .CleanSelectedMac }
+        .StopClean => s.clean.stopping = true
+        .DismissClean => start_scan(mut s)
+
+        // ---- iCloud ----
+        .ScanICloud => start_cloud_scan(mut s)
+        .SetICloudFilter { filter } => s.icloud_filter = filter
+        .AskEvictICloud { path, label } => s.confirm = .EvictICloud { path: path, label: label }
+
+        // ---- Sheets and toast ----
+        .ConfirmExecute => {
+            let act = s.confirm.clone()
+            s.confirm = .None
+            match move act {
+                .RemoveApp => begin_removal(mut s)
+                .TrashPaths { paths, label } => {
+                    if paths.len() > 0u64 && start_job_with(mut s, .TrashMany, paths[0u64], paths, label, 0u64, 60_000u64, "") {
+                        s.leaving = paths.clone()
+                    } else {
+                        toast(mut s, "No se pudo mover a la Papelera", true)
+                    }
+                }
+                .CleanSelectedMac => begin_clean(mut s)
+                .EvictICloud { path, label } => {
+                    if start_job(mut s, .Evict, path, label, 0u64, 30_000u64) {
+                        s.evicting_path = path.clone()
+                    } else {
+                        toast(mut s, "No se pudo quitar la copia local", true)
+                    }
+                }
+                .None => {}
+            }
+        }
+        .CancelConfirm => {
+            if s.keys_open || s.info_open {
+                s.keys_open = false
+                s.info_open = false
+            } else if (s.tab is .Apps) && (s.confirm is .None) && !s.app_pick.is_empty() {
+                leave_app(mut s)
+            } else if !(s.confirm is .None) || !(s.naming is .None) {
+                s.confirm = .None
+                s.naming = .None
+            } else {
+                // Escape steps back: search, then the open kind, then the selection.
+                s.search_open = false
+                let side = live_side(s)
+                on_tab(mut s, side) { mut t =>
+                    if !t.search_query.is_empty() {
+                        t.search_query = ""
+                    } else if !t.selected_path.is_empty() {
+                        t.selected_path = ""
+                    } else {
+                        t.kind_lens_on = false
+                        t.kind_lens_id = ""
+                    }
+                }
+            }
+        }
+        .DismissToast => s.toast_msg = ""
+        .ExpireToast { rev } => if s.toast_rev == rev { s.toast_msg = "" }
+
+        // ---- Selection of several entries and the right-click menu ----
+        .ToggleMark { pane, path } => {
+            s.active_pane = pane
+            on_tab(mut s, pane) { mut t => toggle_mark(mut t, path) }
+        }
+        .ExtendMark { pane, path } => {
+            s.active_pane = pane
+            on_tab(mut s, pane) { mut t => extend_mark(mut t, path) }
+        }
+        .SelectAll => {
+            s.menu.open = false
+            on_tab(mut s, live_side(s)) { mut t =>
+                let order = display_order(t)
+                if order.len() > 0u64 {
+                    t.marked = []
+                    for i in order { t.marked.push(t.entries[i].path.clone()) }
+                    t.selected_path = t.marked[0u64].clone()
+                }
+            }
+        }
+        .OpenMenu { pane, path, x, y } => {
+            s.active_pane = pane
+            s.options_open = false
+            s.appearance_open = false
+            on_tab(mut s, pane) { mut t =>
+                if path.is_empty() || !is_picked(t, path) {
+                    t.selected_path = path.clone()
+                    t.marked = []
+                }
+            }
+            s.menu = CtxMenu { open: true, on_entry: !path.is_empty(), page: .Main, x: x, y: y }
+        }
+        .MenuGo { page } => {
+            s.menu.page = page
+            s.menu.aim = page
+            s.menu.aim_rev += 1u64
+        }
+        .MenuAim { page } => {
+            s.menu.aim = page
+            s.menu.aim_rev += 1u64
+            // Opening is quick; closing waits, so the pointer can cut across other rows.
+            let wait: i64 = if s.menu.page is .Main { 90_000_000i64 } else { 220_000_000i64 }
+            if page != s.menu.page { cmds.after(std.time.Duration { ns: wait }, Msg.MenuSettle { rev: s.menu.aim_rev }) }
+        }
+        .MenuSettle { rev } => if s.menu.open && s.menu.aim_rev == rev { s.menu.page = s.menu.aim }
+        .QuickLook => {
+            s.menu.open = false
+            if side_selected(s, live_side(s)) is .Some(e) {
+                if s.tmp_dir.is_empty() { s.tmp_dir = make_tmp_dir() }
+                let _ = quick_look(s.tmp_dir, e.path)
+            }
+        }
+        .ShowInfo { open } => {
+            s.menu.open = false
+            s.info_open = open && picked_here(s).len() > 0u64
+        }
+        .MakeHash => if !s.info.path.is_empty() && !s.info.hashing {
+            let path = s.info.path.clone()
+            s.info.hashing = start_job(mut s, .Hash, path, "", 0u64, 0u64)
+        }
+        .CopyText { text, note } => {
+            let ok = copy_to_clipboard(text)
+            toast(mut s, if ok { note } else { "No se pudo copiar" }, !ok)
+        }
+        .CopyPaths { style } => copy_paths(mut s, style)
+        .CopyFiles => copy_files(mut s, false)
+        .CutFiles => copy_files(mut s, true)
+        .PasteFiles => paste_files(mut s)
+        .Duplicate => {
+            s.menu.open = false
+            let dir = side_dir(s, live_side(s))
+            start_transfer(mut s, picked_here(s), dir, false)
+        }
+        .Compress { format } => start_pack(mut s, format)
+        .ExtractActive => {
+            s.menu.open = false
+            for e in picked_here(s) {
+                if can_extract(e) { extract_one(mut s, e) }
+            }
+        }
+        .CancelJob { id } => cancel_one(mut s, id)
+        .Undo => undo_trash(mut s)
+        .OpenTrash => {
+            s.toast_msg = ""
+            let _ = open_external("${s.home_dir}/.Trash")
+        }
+        .OpenTerminal => {
+            s.menu.open = false
+            let side = live_side(s)
+            let dir = side_dir(s, side)
+            if side_selected(s, side) is .Some(e) && e.is_dir && !is_app_bundle(e.name, true) { dir = e.path.clone() }
+            if !open_terminal(dir) { toast(mut s, "Terminal no respondió", true) }
+        }
+        .OpenPrivacy => {
+            let _ = open_external("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        }
+
+        // ---- Uninstaller ----
+        .ScanApps => start_apps(mut s)
+        .SetAppQuery { query } => s.app_query = query
+        .PickApp { path } => pick_app(mut s, path)
+        .UninstallActive => {
+            s.menu.open = false
+            if side_selected(s, live_side(s)) is .Some(e) {
+                s.tab = .Apps
+                if !s.apps_loaded { start_apps(mut s) }
+                pick_app(mut s, e.path)
+            }
+        }
+        .LeaveApp => leave_app(mut s)
+        .ToggleTrace { idx } => if idx < s.traces.len() && !s.removal.active && !(s.traces[idx].why is .App) {
+            s.traces[idx].selected = !s.traces[idx].selected
+        }
+        .MarkTraces { all } => {
+            let i: u64 = 0u64
+            while i < s.traces.len() {
+                s.traces[i].selected = all || !(s.traces[i].why is .Related)
+                i += 1u64
+            }
+        }
+        .AskRemoveApp => if s.traces.len() > 0u64 && !s.removal.active && !s.traces_loading { s.confirm = .RemoveApp }
+        .DismissRemoval => {
+            s.app_pick = ""
+            s.traces = []
+            s.removal = RemovalRun {}
+            start_apps(mut s)
+        }
+
+        // ---- Looks and guidance ----
+        .SetArt { art } => s.art = art
+        .WelcomeGo { at } => {
+            s.appearance_open = false
+            s.keys_open = false
+            s.welcome_open = true
+            s.welcome_at = at
+        }
+        .WelcomeClose => s.welcome_open = false
+        .ShowKeys { open } => {
+            s.keys_open = open
+            s.options_open = false
+            s.appearance_open = false
+        }
+        .NextTip => s.tip_at += 1u64
+        .HideTips => s.tips_on = false
+    }
+}
+
+fn commit_name(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    let side = live_side(s)
+    let made: Option<str> = match s.naming {
+        .NewFolder => create_new_folder(side_dir(s, side), s.name_draft)
+        .Rename => if side_selected(s, side) is .Some(e) { rename_path(e.path, s.name_draft) } else { .None }
+        .None => return
+    }
+    match move made {
+        .Some(path) => {
+            s.naming = .None
+            side_refresh(mut s, side, path)
+            if s.split_enabled { side_refresh(mut s, other_pane(side), "") }
+        }
+        .None => toast(mut s, "Ese nombre no vale o ya existe", true)
+    }
+}
+
+fn path_is_app(path: str) -> bool {
+    return path.ends_with(".app")
+}
+
+fn activate_entry(mut s: AppState, pane: PaneSide, path: str, is_dir: bool) needs { std.sys.Fs, std.sys.Process } {
+    s.active_pane = pane
+    if is_dir && !path_is_app(path) {
+        let _ = side_open(mut s, pane, path)
+    } else if side_selected(s, pane) is .Some(e) && e.path == path && can_extract(e) {
+        extract_one(mut s, e)
+    } else {
+        let ok = open_external(path)
+        if !ok {
+            toast(mut s, "No se pudo abrir", true)
+        }
+    }
+}
+
+fn is_launch_binary(path: str) -> bool {
+    return path.ends_with("/MacOS/Velo") || path.ends_with("/velo") || path.ends_with("/Velo")
+}
+
+fn missing_stat() -> std.sys.Stat {
+    return std.sys.Stat {
+        kind: std.sys.FileKind.File
+        len: 0u64
+        modified: std.time.Timestamp { ns: 0i64 }
+        inode: 0u64
+    }
+}
+
+/// Settles every background job without a window, for captures.
+fn settle(mut s: AppState) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    sync_measures(mut s)
+    while s.jobs.len() > 0u64 {
+        std.time.sleep(std.time.Duration { ns: 80_000_000i64 })
+        poll_jobs(mut s)
+        sync_measures(mut s)
+    }
+}
+
+fn parse_f32(text: str) -> f32 {
+    let n: f32 = 0.0
+    let i: u64 = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= 48u8 && b <= 57u8 { n = n * 10.0 + (b - 48u8).to_f32() }
+        i += 1u64
+    }
+    return n
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let state = init_state()
+
+        // Options: a folder or file to open, `--tab`, `--theme`, `--glass`, `--solid`, `--split`, `--list`.
+        // Captures: `--shot PNG`, `--size WxH`, `--open menu|look|name|ask`, `--select PATH`,
+        // `--film DIR` with `--do trash|clean|open|split|sidebar|kind` for a run of frames.
+        let args = std.os.args()
+        let open_file = ""
+        let shot_path = ""
+        let film_dir = ""
+        let act = ""
+        let show = ""
+        let shot_w: f32 = 1200.0
+        let shot_h: f32 = 760.0
+        let ai: u64 = 0u64
+        while ai < args.len() {
+            let a = args[ai].clone()
+            let val = if ai + 1u64 < args.len() { args[ai + 1u64].clone() } else { "" }
+            let used: u64 = 2u64
+            if a == "--tab" {
+                state.tab = if val == "cleaner" { .Cleaner } else if val == "apps" { .Apps } else if val == "icloud" { .ICloud } else { .Folders }
+            } else if a == "--theme" {
+                let tn = ascii_lower(val)
+                for one in [AppTheme.Claro, AppTheme.Papel, AppTheme.Oscuro, AppTheme.Medianoche, AppTheme.Grafito, AppTheme.Bosque] {
+                    if ascii_lower(theme_label(one)) == tn { state.theme = one }
+                }
+                if tn == "light" { state.theme = .Claro }
+                if tn == "dark" || tn == "oscuro" { state.theme = .Oscuro }
+            } else if a == "--art" {
+                for one in [Art.Off, Art.Waves, Art.Lava, Art.Rain, Art.Donut] {
+                    if art_name(one) == val { state.art = one }
+                }
+            } else if a == "--shot" {
+                shot_path = val.clone()
+            } else if a == "--film" {
+                film_dir = val.clone()
+            } else if a == "--do" {
+                act = val.clone()
+            } else if a == "--open" {
+                show = val.clone()
+            } else if a == "--select" {
+                open_file = val.clone()
+            } else if a == "--size" {
+                let parts = val.split("x")
+                if parts.len() == 2u64 {
+                    shot_w = parse_f32(parts[0u64])
+                    shot_h = parse_f32(parts[1u64])
+                }
+            } else {
+                used = 1u64
+                if a == "--glass" {
+                    state.liquid_glass = true
+                } else if a == "--solid" {
+                    state.liquid_glass = false
+                } else if a == "--list" {
+                    on_tab(mut state, .Left) { mut t => t.view_mode = .List }
+                } else if a == "--split" {
+                    open_split(mut state)
+                } else if a.contains("/") && !is_launch_binary(a) {
+                    let st = std.sys.Fs.lstat(a) catch { std.sys.IoError { .. } => missing_stat() }
+                    if st.kind is std.sys.FileKind.Dir {
+                        if pane_navigate(mut state.left_pane, a.clone()) { state.opening = false }
+                    } else if st.kind is std.sys.FileKind.File {
+                        let parent = std.path.parent(a) catch { NotFound { .. } => "" }
+                        if !parent.is_empty() && pane_navigate(mut state.left_pane, parent) {
+                            open_file = a.clone()
+                            state.opening = false
+                        }
+                    }
+                }
+            }
+            ai += used
+        }
+        if !shot_path.is_empty() || !film_dir.is_empty() { load_first(mut state) }
+        if !open_file.is_empty() {
+            on_tab(mut state, .Left) { mut t => t.selected_path = open_file.clone() }
+        }
+        if state.tab is .Cleaner {
+            start_scan(mut state)
+        } else if state.tab is .ICloud {
+            start_cloud_scan(mut state)
+        }
+        sync_preview(mut state)
+
+        if !shot_path.is_empty() || !film_dir.is_empty() {
+            capture(mut state, shot_path, film_dir, act, show, shot_w, shot_h)
+            remove_tmp_dir(state.tmp_dir)
+            return 0u8
+        }
+
+        load_prefs(mut state)
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        let started = false
+
+        while r.next(
+            mut state,
+            { s, mut sh =>
+                let win_spec = ui.app.WindowSpec {
+                    kind: .Standard {
+                        initial_size: ui.app.Size.new(1120.0, 720.0)
+                        min: .Some(ui.app.Size.new(560.0, 420.0))
+                        toolbar: .Unified { sidebar_w: SIDEBAR_W }
+                    }
+                    theme: if theme_is_dark(s.theme) { .Dark } else { .Light }
+                    motion: .Full
+                }
+                sh.window_with(ui.app.MAIN, "Blood Finder", win_spec)
+            },
+            { _id, s, mut v => draw_app(s, mut v) },
+            { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
+        ) {
+            // The first turn opens the window; then the first folder starts measuring itself.
+            // The background rests while another app is in front.
+            if r.window(ui.app.MAIN) is .Some(w) && w.focused != state.awake {
+                state.awake = w.focused
+                if w.focused { r.send(mut state, ui.app.MAIN, Msg.Noop, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) }) }
+            }
+            if !started {
+                started = true
+                r.send(mut state, ui.app.MAIN, Msg.Arrive, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) })
+            }
+        }
+        remove_tmp_dir(state.tmp_dir)
+        return 0u8
+    }
+}
+
+/// Renders without a window: one still, or frames of an action in real time.
+fn capture(mut s: AppState, shot: str, film: str, act: str, show: str, w: f32, h: f32) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, ui.WindowHost } {
+    s.headless = true
+    settle(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    let side = live_side(s)
+    s.art_ms = 14_000u64
+    if (s.tab is .Apps) || show.starts_with("app:") {
+        s.tab = .Apps
+        start_apps(mut s)
+        settle(mut s)
+        if show.starts_with("app:") {
+            for a in s.apps {
+                if a.name == show[4u64..show.len()] { pick_app(mut s, a.path) }
+            }
+            settle(mut s)
+        }
+    }
+    if show == "all" { update(mut s, Msg.SelectAll, mut cmds) }
+    if show == "ctx" || show == "paths" || show == "pack" {
+        let at = if side_selected(s, side) is .Some(e) { e.path.clone() } else { "" }
+        update(mut s, Msg.OpenMenu { pane: side, path: at, x: 420.0, y: 160.0 }, mut cmds)
+        if show == "paths" { s.menu.page = .Paths }
+        if show == "pack" { s.menu.page = .Pack }
+    }
+    if show == "info" {
+        update(mut s, Msg.ShowInfo { open: true }, mut cmds)
+        settle(mut s)
+    }
+    if show == "keys" { s.keys_open = true }
+    if show.starts_with("hi") && show.len() == 3u64 {
+        s.welcome_open = true
+        s.welcome_at = (show.byte(2u64) - 48u8).to_u64()
+    }
+    if s.tab is .Folders {
+        update(mut s, Msg.Noop, mut cmds)
+        settle(mut s)
+    }
+    if show == "menu" { s.options_open = true }
+    if show == "look" { s.appearance_open = true }
+    if show == "name" { update(mut s, Msg.StartNewFolder, mut cmds) }
+    if show == "ask" { update(mut s, if s.tab is .Apps { Msg.AskRemoveApp } else if s.tab is .Cleaner { Msg.AskCleanMac } else { Msg.AskTrashActive }, mut cmds) }
+    let th: ui.tokens.Theme = if theme_is_dark(s.theme) { .Dark } else { .Light }
+    let sh = ui.Window.open(w, h, "Blood Finder", th, ui.SurfaceMode.Headless { scale: .Retina2x, min_w_pt: 200.0, min_h_pt: 200.0 })
+    defer sh.close()
+    sh.core.sidebar_w = SIDEBAR_W
+    let sess = ui.Session.open<Msg>(256u64, w, h)
+    sess.set_motion(if film.is_empty() { .Instant } else { .Full })
+    let i: u64 = 0u64
+    let total: u64 = if film.is_empty() { 5u64 } else if act == "clean" || act == "remove" { 420u64 } else { 150u64 }
+    let shots: u64 = 0u64
+    while i < total {
+        if i == 40u64 {
+            if act == "trash" { update(mut s, Msg.AskTrashActive, mut cmds) }
+            if act == "zip" { update(mut s, Msg.Compress { format: "zip" }, mut cmds) }
+            if act == "unzip" { update(mut s, Msg.ExtractActive, mut cmds) }
+            if act == "remove" { update(mut s, Msg.AskRemoveApp, mut cmds) }
+            if act == "clean" { update(mut s, Msg.AskCleanMac, mut cmds) }
+            if act == "open" { update(mut s, Msg.OpenActive, mut cmds) }
+            if act == "split" { update(mut s, Msg.ToggleSplitView, mut cmds) }
+            if act == "sidebar" { update(mut s, Msg.SetSidebar { open: false }, mut cmds) }
+            if act == "kind" { update(mut s, Msg.ToggleGroupKind { pane: side }, mut cmds) }
+            sess.invalidate()
+        }
+        if i == 52u64 && (act == "trash" || act == "clean" || act == "remove") {
+            update(mut s, Msg.ConfirmExecute, mut cmds)
+            sess.invalidate()
+        }
+        if i > 40u64 && i % 5u64 == 0u64 && s.jobs.len() > 0u64 {
+            update(mut s, Msg.Tick, mut cmds)
+            sess.invalidate()
+        }
+        s.art_ms = 14_000u64 + i * 16u64
+        sess.sync_clock(1_000_000_000u64 + i * 16_666_667u64)
+        if !film.is_empty() { sess.invalidate() }
+        let kind = sess.scene.step_host_with(s, mut sh, draw_app)
+        let _ = sh.present_offscreen(mut sess.scene, kind, false)
+        if !film.is_empty() {
+            if i >= 38u64 && i % 2u64 == 0u64 {
+                let name = if shots < 10u64 { "0$shots" } else { "$shots" }
+                if (act != "clean" && act != "remove") || shots % 4u64 == 0u64 { let _ = sh.screenshot("$film/f$name.png") }
+                shots += 1u64
+            }
+            std.time.sleep(std.time.Duration { ns: 12_000_000i64 })
+        }
+        i += 1u64
+    }
+    if film.is_empty() { let _ = sh.screenshot(shot) }
+}

@@ -1,0 +1,1228 @@
+namespace velo
+
+@derive(Copy, Eq)
+pub enum AppTheme {
+    Claro
+    Papel
+    Oscuro
+    Medianoche
+    Grafito
+    Bosque
+}
+
+@derive(Copy, Eq)
+pub struct ThemeSpec {
+    theme: AppTheme = .Oscuro
+    glass: bool = false
+}
+
+pub fn theme_is_dark(theme: AppTheme) -> bool {
+    match theme {
+        .Claro => false
+        .Papel => false
+        .Oscuro => true
+        .Medianoche => true
+        .Grafito => true
+        .Bosque => true
+    }
+}
+
+pub fn theme_label(theme: AppTheme) -> str {
+    match theme {
+        .Claro => "Claro"
+        .Papel => "Papel"
+        .Oscuro => "Obsidiana"
+        .Medianoche => "Medianoche"
+        .Grafito => "Grafito"
+        .Bosque => "Bosque"
+    }
+}
+
+/// How an optional panel decides whether it is on screen. `Auto` follows the window width.
+@derive(Copy, Eq)
+pub enum PanelPref {
+    Auto
+    Open
+    Closed
+}
+
+@derive(Copy, Eq)
+pub enum JobKind {
+    Measure
+    ScanItem
+    ScanCloud
+    Clean
+    Trash
+    Evict
+    TrashMany
+    Restore
+    Compress
+    Extract
+    Transfer
+    Details
+    Hash
+    ListApps
+    AppSizes
+    Traces
+    Quit
+    Admin
+    Forget
+    CopyFiles
+    PasteFiles
+}
+
+/// One shell command running in the background; `out` appears on disk when it finishes.
+pub struct Job {
+    id: u64
+    kind: JobKind
+    out: str
+    path: str
+    label: str = ""
+    tab_id: u64 = 0u64
+    ix: u64 = 0u64
+    ticks: u64 = 0u64
+    limit: u64 = 0u64
+    args: Vec<str> = []
+    // Unfinished file of an archive job; it vanishes if the job is cancelled.
+    work: str = ""
+    bytes: u64 = 0u64
+}
+
+/// Background drawn with characters.
+@derive(Copy, Eq)
+pub enum Art {
+    Off
+    Waves
+    Lava
+    Rain
+    Donut
+}
+
+pub fn art_name(a: Art) -> str {
+    match a {
+        .Off => "off"
+        .Waves => "ondas"
+        .Lava => "lava"
+        .Rain => "lluvia"
+        .Donut => "dona"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum MenuPage {
+    Main
+    Paths
+    Pack
+}
+
+/// The right-click menu. `on_entry` is false over the empty background of a pane.
+@derive(Copy, Eq)
+pub struct CtxMenu {
+    open: bool = false
+    on_entry: bool = false
+    page: MenuPage = .Main
+    // Where the pointer is heading; it becomes `page` if it stays there for a moment.
+    aim: MenuPage = .Main
+    aim_rev: u64 = 0u64
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+/// Extra facts about one entry, read in the background.
+pub struct EntryInfo {
+    path: str = ""
+    rows: Vec<(str, str)> = []
+    hash: str = ""
+    hashing: bool = false
+}
+
+pub struct AppInfo {
+    name: str
+    path: str
+    id: str
+    version: str
+    running: bool
+    admin: bool
+    size_bytes: u64 = 0u64
+    sized: bool = false
+}
+
+/// Why a file is believed to belong to an app.
+@derive(Copy, Eq)
+pub enum TraceWhy {
+    App
+    Id
+    Name
+    Related
+}
+
+pub struct Trace {
+    path: str
+    size_bytes: u64
+    why: TraceWhy
+    admin: bool
+    selected: bool
+    phase: CleanPhase = .Idle
+}
+
+pub struct RemovalStep {
+    paths: Vec<str>
+    admin: bool
+    is_app: bool
+}
+
+pub struct RemovalRun {
+    active: bool = false
+    quitting: bool = false
+    finished: bool = false
+    steps: Vec<RemovalStep> = []
+    at: u64 = 0u64
+    moved: u64 = 0u64
+    count: u64 = 0u64
+    failed: u64 = 0u64
+    app_kept: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum CleanPhase {
+    Idle
+    Queued
+    Working
+    Done
+    Failed
+}
+
+/// One stop of a cleaning run: a cache category or a heavy download, by path.
+pub struct CleanStep {
+    is_category: bool
+    path: str
+    bytes: u64
+}
+
+pub struct CleanRun {
+    active: bool = false
+    stopping: bool = false
+    finished: bool = false
+    steps: Vec<CleanStep> = []
+    at: u64 = 0u64
+    freed: u64 = 0u64
+    // Downloads go to the Trash: that space is not free until the Trash is emptied.
+    moved: u64 = 0u64
+    failed: u64 = 0u64
+}
+
+@derive(Copy, Eq)
+pub enum Tab {
+    Folders
+    Cleaner
+    Apps
+    ICloud
+}
+
+@derive(Copy, Eq)
+pub enum PaneSide {
+    Left
+    Right
+}
+
+@derive(Copy, Eq)
+pub enum SortBy {
+    Name
+    Size
+    Kind
+}
+
+@derive(Copy, Eq)
+pub enum ViewMode {
+    List
+    Grid
+}
+
+@derive(Copy, Eq)
+pub enum ICloudFilter {
+    All
+    Local
+    CloudOnly
+    Large
+}
+
+@derive(Copy, Eq)
+pub enum FileCategory {
+    Folder
+    Code
+    Image
+    Video
+    Audio
+    Document
+    Archive
+    App
+    Other
+}
+
+@derive(Copy, Eq)
+pub struct DiskStats {
+    total_bytes: u64 = 0u64
+    used_bytes: u64 = 0u64
+    free_bytes: u64 = 0u64
+    loaded: bool = false
+}
+
+pub struct FileEntry {
+    name: str
+    path: str
+    is_dir: bool
+    is_hidden: bool
+    size_bytes: u64
+    child_count: u64
+    category: FileCategory
+    ext: str
+    size_computed: bool = false
+}
+
+pub struct FolderTab {
+    id: u64
+    current_dir: str = ""
+    history_back: Vec<str> = []
+    history_fwd: Vec<str> = []
+    entries: Vec<FileEntry> = []
+    selected_path: str = ""
+    // More than one selected entry. When it is not empty it includes `selected_path`.
+    marked: Vec<str> = []
+    search_query: str = ""
+    sort_by: SortBy = .Size
+    sort_desc: bool = true
+    view_mode: ViewMode = .Grid
+    show_hidden: bool = false
+    dir_sizes_loaded: bool = false
+    // Grid groups loose files into kind-folders until one kind is opened.
+    group_by_kind: bool = true
+    kind_lens_on: bool = false
+    kind_lens_id: str = ""
+    // Folder sizes are measured in the background right after a listing.
+    want_measure: bool = false
+    measuring: bool = false
+}
+
+pub struct TreeNode {
+    path: str
+    name: str
+    depth: u64
+    expanded: bool
+    is_app: bool
+}
+
+pub struct KindBucket {
+    id: str
+    label: str
+    symbol: str
+    tone: FolderTone
+    count: u64
+    bytes: u64
+}
+
+@derive(Copy, Eq)
+pub enum FolderTone {
+    Sky
+    Teal
+    Amber
+    Rose
+    Indigo
+    Plum
+    Sage
+    Slate
+}
+
+pub struct PaneState {
+    tabs: Vec<FolderTab> = []
+    active_tab: u64 = 0u64
+}
+
+pub struct CleanCategory {
+    id: str
+    title: str
+    subtitle: str
+    path: str
+    symbol: str
+    size_bytes: u64
+    item_count: u64
+    selected: bool
+    safe_auto: bool
+    pending: bool = false
+    denied: bool = false
+    phase: CleanPhase = .Idle
+}
+
+pub struct HeavyDownload {
+    name: str
+    path: str
+    size_bytes: u64
+    selected: bool
+    phase: CleanPhase = .Idle
+}
+
+pub struct ICloudItem {
+    name: str
+    display_name: str
+    path: str
+    is_dir: bool
+    is_cloud_only: bool
+    size_bytes: u64
+    category: FileCategory
+}
+
+pub enum ConfirmAction {
+    None
+    TrashPaths { paths: Vec<str>, label: str }
+    RemoveApp
+    CleanSelectedMac
+    EvictICloud { path: str, label: str }
+}
+
+pub struct FavoriteDir {
+    label: str
+    path: str
+    symbol: str
+}
+
+@derive(Copy, Eq)
+pub enum NameSheet {
+    None
+    NewFolder
+    Rename
+}
+
+pub struct AppState {
+    tab: Tab = .Folders
+    theme: AppTheme = .Oscuro
+    // Follows light and dark mode until a theme is chosen by hand.
+    theme_auto: bool = true
+    liquid_glass: bool = false
+    appearance_open: bool = false
+    options_open: bool = false
+    sidebar: PanelPref = .Auto
+    tree_open: bool = false
+    // Set for captures without a window: paints the sidebar material by hand.
+    headless: bool = false
+    /// The first folder has not been read yet: the window opens before any disk permission is asked.
+    opening: bool = false
+    home_dir: str = ""
+    icloud_dir: str = ""
+    disk: DiskStats = DiskStats {}
+
+    // Finder Pro: Tabs + Dual-Pane Split View
+    left_pane: PaneState = PaneState {}
+    right_pane: PaneState = PaneState {}
+    split_enabled: bool = false
+    active_pane: PaneSide = .Left
+    show_inspector: bool = true
+    next_tab_id: u64 = 1u64
+    search_open: bool = false
+    // One small sheet names things: a new folder, or the selected item.
+    naming: NameSheet = .None
+    name_draft: str = ""
+    // The item flying to the Trash; it keeps its place until macOS confirms.
+    leaving: Vec<str> = []
+    // Where the last trashed items went, to bring them back.
+    undo: Vec<(str, str)> = []
+    toast_undo: bool = false
+    menu: CtxMenu = CtxMenu {}
+    // Files cut with Command-X; copied ones live on the system clipboard.
+    cut: Vec<str> = []
+    info: EntryInfo = EntryInfo {}
+    info_open: bool = false
+    has_rar: bool = false
+    favorites: Vec<FavoriteDir> = []
+    tree: Vec<TreeNode> = []
+    preview_path: str = ""
+    preview_body: str = ""
+
+    // Mac Cleaner
+    clean_scanned: bool = false
+    clean_categories: Vec<CleanCategory> = []
+    heavy_downloads: Vec<HeavyDownload> = []
+    clean: CleanRun = CleanRun {}
+
+    // Uninstaller
+    apps: Vec<AppInfo> = []
+    apps_loaded: bool = false
+    apps_loading: bool = false
+    app_query: str = ""
+    app_pick: str = ""
+    traces: Vec<Trace> = []
+    traces_loading: bool = false
+    removal: RemovalRun = RemovalRun {}
+
+    // Looks, guidance and what is remembered between launches
+    art: Art = .Waves
+    art_ms: u64 = 0u64
+    art_ticking: bool = false
+    awake: bool = true
+    welcome_open: bool = false
+    welcome_at: u64 = 0u64
+    keys_open: bool = false
+    tip_at: u64 = 0u64
+    tips_on: bool = true
+    prefs_saved: str = ""
+
+    // iCloud Manager
+    icloud_scanned: bool = false
+    icloud_loading: bool = false
+    icloud_available: bool = false
+    icloud_items: Vec<ICloudItem> = []
+    icloud_local_bytes: u64 = 0u64
+    icloud_local_count: u64 = 0u64
+    icloud_cloud_only_count: u64 = 0u64
+    icloud_filter: ICloudFilter = .All
+    evicting_path: str = ""
+
+    // Global UX Feedback & Safety
+    confirm: ConfirmAction = .None
+    toast_msg: str = ""
+    toast_is_err: bool = false
+    toast_rev: u64 = 0u64
+
+    // Background work
+    jobs: Vec<Job> = []
+    next_job: u64 = 1u64
+    ticking: bool = false
+    tmp_dir: str = ""
+}
+
+pub enum Msg {
+    Noop
+    Arrive
+    LoadFirst
+    SwitchTab { tab: Tab }
+    SetTheme { theme: AppTheme }
+    ToggleLiquidGlass
+    ToggleAppearance
+    ToggleOptions
+    CloseOverlays
+    SetSidebar { open: bool }
+    ToggleTreeSection
+
+    // Finder Pro: Split View & Tabs
+    ToggleSplitView
+    SetInspector { open: bool }
+    FocusPane { pane: PaneSide }
+    SwitchActivePane
+    SwapPanes
+    SyncOtherPane
+    SelectTab { pane: PaneSide, tab_idx: u64 }
+    NewTab { pane: PaneSide, path: str }
+    NewTabActive
+    CloseTab { pane: PaneSide, tab_idx: u64 }
+    CloseActiveTab
+    OpenInNewTab { pane: PaneSide, path: str }
+    CopyToOtherPane
+    MoveToOtherPane
+
+    // Folder Manager
+    OpenDir { path: str }
+    OpenDirIn { pane: PaneSide, path: str }
+    GoBack { pane: PaneSide }
+    GoForward { pane: PaneSide }
+    GoUp { pane: PaneSide }
+    RefreshDir
+    MeasureFolderSizes { pane: PaneSide }
+    SelectEntry { pane: PaneSide, path: str }
+    SelectOnly { pane: PaneSide, path: str }
+    OpenSelectedOrEntry { pane: PaneSide, path: str, is_dir: bool }
+    OpenActive
+    SetSearch { pane: PaneSide, query: str }
+    ClearSearch { pane: PaneSide }
+    OpenSearch
+    SetSort { pane: PaneSide, by: SortBy }
+    FlipSort { pane: PaneSide }
+    ChooseSort { pane: PaneSide, by: SortBy }
+    ClearSelection { pane: PaneSide }
+    SetViewMode { pane: PaneSide, mode: ViewMode }
+    ToggleHidden { pane: PaneSide }
+    ToggleTree { path: str }
+    ShowInPane { path: str }
+    OpenKind { pane: PaneSide, bucket: str }
+    ClearKind { pane: PaneSide }
+    ToggleGroupKind { pane: PaneSide }
+    RevealPath { path: str }
+    OpenExternal { path: str }
+    CopyPath { path: str }
+    StartNewFolder
+    StartRename
+    SetNameDraft { name: str }
+    CommitName
+    AskTrashActive
+    ToggleMark { pane: PaneSide, path: str }
+    ExtendMark { pane: PaneSide, path: str }
+    SelectAll
+    OpenMenu { pane: PaneSide, path: str, x: f32, y: f32 }
+    MenuGo { page: MenuPage }
+    MenuAim { page: MenuPage }
+    MenuSettle { rev: u64 }
+    QuickLook
+    ShowInfo { open: bool }
+    MakeHash
+    CopyText { text: str, note: str }
+    CopyPaths { style: u64 }
+    CopyFiles
+    CutFiles
+    PasteFiles
+    Duplicate
+    Compress { format: str }
+    ExtractActive
+    CancelJob { id: u64 }
+    Undo
+    OpenTrash
+    OpenTerminal
+    OpenPrivacy
+    UninstallActive
+
+    // Uninstaller
+    ScanApps
+    SetAppQuery { query: str }
+    PickApp { path: str }
+    LeaveApp
+    ToggleTrace { idx: u64 }
+    MarkTraces { all: bool }
+    AskRemoveApp
+    DismissRemoval
+
+    // Looks and guidance
+    SetArt { art: Art }
+    ArtTick
+    WelcomeGo { at: u64 }
+    WelcomeClose
+    ShowKeys { open: bool }
+    NextTip
+    HideTips
+
+    // Mac Cleaner
+    ScanMacCleaner
+    ToggleCleanCategory { idx: u64 }
+    ToggleHeavyDownload { idx: u64 }
+    SelectAllSafeClean
+    AskCleanMac
+    StopClean
+    DismissClean
+
+    // iCloud
+    ScanICloud
+    SetICloudFilter { filter: ICloudFilter }
+    AskEvictICloud { path: str, label: str }
+
+    // Confirmation & Toast
+    ConfirmExecute
+    CancelConfirm
+    DismissToast
+    ExpireToast { rev: u64 }
+    Tick
+}
+
+pub fn other_pane(side: PaneSide) -> PaneSide {
+    match side {
+        .Left => .Right
+        .Right => .Left
+    }
+}
+
+pub fn pane_prefix(side: PaneSide) -> str {
+    match side {
+        .Left => "lp"
+        .Right => "rp"
+    }
+}
+
+pub fn safe_tab_idx(p: PaneState) -> u64 {
+    if p.tabs.len() == 0u64 {
+        return 0u64
+    }
+    if p.active_tab < p.tabs.len() {
+        return p.active_tab
+    }
+    return p.tabs.len() - 1u64
+}
+
+pub fn tab_title_for_path(path: str, home: str, icloud: str) -> str {
+    if path.is_empty() || path == "/" {
+        return "Macintosh HD"
+    }
+    if !home.is_empty() && path == home {
+        return "Inicio"
+    }
+    if !icloud.is_empty() && path == icloud {
+        return "iCloud Drive"
+    }
+    if path == "/Applications" {
+        return "Aplicaciones"
+    }
+    let segs = path.split("/")
+    let i = segs.len()
+    while i > 0u64 {
+        i -= 1u64
+        if !segs[i].is_empty() {
+            return segs[i].clone()
+        }
+    }
+    return "Carpeta"
+}
+
+pub fn tab_symbol_for_path(path: str, home: str, icloud: str) -> str {
+    if !home.is_empty() && path == home {
+        return "house"
+    }
+    if !icloud.is_empty() && (path == icloud || path.starts_with("$icloud/")) {
+        return "icloud"
+    }
+    if !home.is_empty() && path == "$home/Downloads" {
+        return "arrow.down.circle"
+    }
+    if !home.is_empty() && path == "$home/Desktop" {
+        return "menubar.dock.rectangle"
+    }
+    if !home.is_empty() && path == "$home/Documents" {
+        return "doc"
+    }
+    if !home.is_empty() && path == "$home/Developer" {
+        return "hammer"
+    }
+    if path == "/Applications" {
+        return "square.grid.2x2"
+    }
+    return "folder"
+}
+
+pub fn fmt_bytes(bytes: u64) -> str {
+    let kb: u64 = 1000u64
+    let mb: u64 = 1_000_000u64
+    let gb: u64 = 1_000_000_000u64
+    let tb: u64 = 1_000_000_000_000u64
+
+    if bytes >= tb {
+        let whole = bytes / tb
+        let tenths = ((bytes % tb) * 10u64) / tb
+        return "$whole.$tenths TB"
+    }
+    if bytes >= gb {
+        let whole = bytes / gb
+        let tenths = ((bytes % gb) * 10u64) / gb
+        return "$whole.$tenths GB"
+    }
+    if bytes >= mb {
+        let whole = bytes / mb
+        let tenths = ((bytes % mb) * 10u64) / mb
+        return "$whole.$tenths MB"
+    }
+    if bytes >= kb {
+        let whole = bytes / kb
+        return "$whole KB"
+    }
+    return "$bytes B"
+}
+
+pub fn fmt_pct_u64(part: u64, total: u64) -> str {
+    if total == 0u64 {
+        return "0%"
+    }
+    let p = (part * 100u64) / total
+    if p > 100u64 {
+        return "100%"
+    }
+    return "$p%"
+}
+
+pub fn ratio_f32(part: u64, total: u64) -> f32 {
+    if total == 0u64 {
+        return 0.0
+    }
+    let r = (part.to_f64() / total.to_f64()).to_f32()
+    if r < 0.0 {
+        return 0.0
+    }
+    if r > 1.0 {
+        return 1.0
+    }
+    return r
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    return out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+// Maps the second byte of a UTF-8 C3 sequence (Latin-1 letters) to ASCII. 0 means "leave it".
+priv fn fold_latin1(n: u8) -> u8 {
+    if n == 0xA1u8 || n == 0xA0u8 || n == 0xA2u8 || n == 0xA3u8 || n == 0xA4u8 || n == 0xA5u8
+        || n == 0x81u8 || n == 0x80u8 || n == 0x82u8 || n == 0x83u8 || n == 0x84u8 || n == 0x85u8 {
+        return 97u8
+    }
+    if n == 0xA9u8 || n == 0xA8u8 || n == 0xAAu8 || n == 0xABu8
+        || n == 0x89u8 || n == 0x88u8 || n == 0x8Au8 || n == 0x8Bu8 {
+        return 101u8
+    }
+    if n == 0xADu8 || n == 0xACu8 || n == 0xAEu8 || n == 0xAFu8
+        || n == 0x8Du8 || n == 0x8Cu8 || n == 0x8Eu8 || n == 0x8Fu8 {
+        return 105u8
+    }
+    if n == 0xB3u8 || n == 0xB2u8 || n == 0xB4u8 || n == 0xB5u8 || n == 0xB6u8
+        || n == 0x93u8 || n == 0x92u8 || n == 0x94u8 || n == 0x95u8 || n == 0x96u8 {
+        return 111u8
+    }
+    if n == 0xBAu8 || n == 0xB9u8 || n == 0xBBu8 || n == 0xBCu8
+        || n == 0x9Au8 || n == 0x99u8 || n == 0x9Bu8 || n == 0x9Cu8 {
+        return 117u8
+    }
+    if n == 0xB1u8 || n == 0x91u8 {
+        return 110u8
+    }
+    if n == 0xA7u8 || n == 0x87u8 {
+        return 99u8
+    }
+    return 0u8
+}
+
+// Lowercase plus Spanish accents folded, so "Imágenes" matches "imagen".
+pub fn fold_ascii(s: str) -> str {
+    let low = ascii_lower(s)
+    let out = std.bytes.Bytes.with_capacity(low.len())
+    let i: u64 = 0u64
+    while i < low.len() {
+        let b = low.byte(i)
+        if b == 195u8 && i + 1u64 < low.len() {
+            let mapped = fold_latin1(low.byte(i + 1u64))
+            if mapped != 0u8 {
+                out.push_byte(mapped)
+                i += 2u64
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    return out.to_str() catch { std.Malformed { .. } => low }
+}
+
+pub fn name_is_app(name: str) -> bool {
+    let n = name.len()
+    if n < 5u64 {
+        return false
+    }
+    return ascii_lower(name[n - 4u64..n].clone()) == ".app"
+}
+
+pub fn extract_ext(name: str) -> str {
+    let n = name.len()
+    if n < 2u64 {
+        return ""
+    }
+    let i = n - 1u64
+    while i > 0u64 {
+        if name.byte(i) == 46u8 {
+            if i + 1u64 < n {
+                return ascii_lower(name[i + 1u64..n].clone())
+            }
+            return ""
+        }
+        i -= 1u64
+    }
+    return ""
+}
+
+pub fn classify_entry(name: str, is_dir: bool) -> (FileCategory, str) {
+    let ext = extract_ext(name)
+    if is_dir {
+        if ext == "app" {
+            return (.App, ext)
+        }
+        return (.Folder, "")
+    }
+    if ext == "blood" || ext == "rs" || ext == "swift" || ext == "ts" || ext == "tsx"
+        || ext == "js" || ext == "jsx" || ext == "py" || ext == "go" || ext == "c"
+        || ext == "h" || ext == "m" || ext == "mm" || ext == "cpp" || ext == "json"
+        || ext == "toml" || ext == "yaml" || ext == "yml" || ext == "html" || ext == "css"
+        || ext == "sh" || ext == "metal" || ext == "wgsl" || ext == "sql" {
+        return (.Code, ext)
+    }
+    if ext == "png" || ext == "jpg" || ext == "jpeg" || ext == "webp" || ext == "heic"
+        || ext == "gif" || ext == "svg" || ext == "psd" || ext == "fig" || ext == "tiff" {
+        return (.Image, ext)
+    }
+    if ext == "mp4" || ext == "mov" || ext == "mkv" || ext == "webm" || ext == "avi" {
+        return (.Video, ext)
+    }
+    if ext == "mp3" || ext == "wav" || ext == "flac" || ext == "m4a" || ext == "aac" || ext == "ogg" {
+        return (.Audio, ext)
+    }
+    if ext == "pdf" || ext == "md" || ext == "txt" || ext == "doc" || ext == "docx"
+        || ext == "pages" || ext == "numbers" || ext == "key" || ext == "xlsx" || ext == "csv" {
+        return (.Document, ext)
+    }
+    if ext == "zip" || ext == "tar" || ext == "gz" || ext == "xz" || ext == "dmg"
+        || ext == "tgz" || ext == "txz" || ext == "tbz" || ext == "iso" || ext == "cab" || ext == "pkg" || ext == "7z" || ext == "rar" || ext == "bz2" {
+        return (.Archive, ext)
+    }
+    return (.Other, ext)
+}
+
+pub fn category_symbol(cat: FileCategory) -> str {
+    match cat {
+        .Folder => "folder.fill"
+        .Code => "chevron.left.forwardslash.chevron.right"
+        .Image => "photo.fill"
+        .Video => "film.fill"
+        .Audio => "waveform"
+        .Document => "doc.text.fill"
+        .Archive => "archivebox.fill"
+        .App => "app.fill"
+        .Other => "doc.fill"
+    }
+}
+
+pub fn category_label(cat: FileCategory, ext: str) -> str {
+    match cat {
+        .Folder => "Carpeta"
+        .App => "App"
+        .Code => if ext.is_empty() { "Código" } else { ext.clone() }
+        .Image => if ext.is_empty() { "Imagen" } else { ext.clone() }
+        .Video => if ext.is_empty() { "Vídeo" } else { ext.clone() }
+        .Audio => if ext.is_empty() { "Audio" } else { ext.clone() }
+        .Document => if ext.is_empty() { "Documento" } else { ext.clone() }
+        .Archive => if ext.is_empty() { "Archivo" } else { ext.clone() }
+        .Other => if ext.is_empty() { "Archivo" } else { ext.clone() }
+    }
+}
+
+pub fn total_reclaimable_bytes(s: AppState) -> u64 {
+    let sum: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.clean_categories.len() {
+        sum += s.clean_categories[i].size_bytes
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < s.heavy_downloads.len() {
+        sum += s.heavy_downloads[j].size_bytes
+        j += 1u64
+    }
+    return sum
+}
+
+pub fn selected_reclaimable_bytes(s: AppState) -> u64 {
+    let sum: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.clean_categories.len() {
+        if s.clean_categories[i].selected {
+            sum += s.clean_categories[i].size_bytes
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < s.heavy_downloads.len() {
+        if s.heavy_downloads[j].selected {
+            sum += s.heavy_downloads[j].size_bytes
+        }
+        j += 1u64
+    }
+    return sum
+}
+
+pub fn selected_download_bytes(s: AppState) -> u64 {
+    let sum: u64 = 0u64
+    for d in s.heavy_downloads {
+        if d.selected {
+            sum += d.size_bytes
+        }
+    }
+    return sum
+}
+
+pub fn selected_clean_count(s: AppState) -> u64 {
+    let cnt: u64 = 0u64
+    let i: u64 = 0u64
+    while i < s.clean_categories.len() {
+        if s.clean_categories[i].selected && s.clean_categories[i].size_bytes > 0u64 {
+            cnt += 1u64
+        }
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < s.heavy_downloads.len() {
+        if s.heavy_downloads[j].selected {
+            cnt += 1u64
+        }
+        j += 1u64
+    }
+    return cnt
+}
+
+pub fn trim_display(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes || max_bytes < 4u64 {
+        return text.clone()
+    }
+    let cut = text.floor_char_boundary(max_bytes - 1u64)
+    let out = text[0u64..cut].clone()
+    out.push("…")
+    return out
+}
+
+pub fn is_app_bundle(name: str, is_dir: bool) -> bool {
+    if !is_dir {
+        return false
+    }
+    return name_is_app(name)
+}
+
+pub fn bucket_id_of(e: FileEntry) -> str {
+    if e.is_dir {
+        if is_app_bundle(e.name, true) {
+            return "app"
+        }
+        return "folder"
+    }
+    if e.ext == "pdf" {
+        return "pdf"
+    }
+    match e.category {
+        .Video => "video"
+        .Image => "image"
+        .Audio => "audio"
+        .Document => "document"
+        .Archive => "archive"
+        .Code => "code"
+        .App => "app"
+        .Folder => "folder"
+        .Other => "other"
+    }
+}
+
+pub fn bucket_meta(id: str) -> (str, str, FolderTone) {
+    if id == "video" {
+        return ("Vídeos", "film.fill", .Teal)
+    }
+    if id == "image" {
+        return ("Imágenes", "photo.fill", .Amber)
+    }
+    if id == "audio" {
+        return ("Audio", "music.note", .Plum)
+    }
+    if id == "pdf" {
+        return ("PDFs", "doc.richtext.fill", .Rose)
+    }
+    if id == "document" {
+        return ("Documentos", "doc.text.fill", .Sky)
+    }
+    if id == "archive" {
+        return ("Archivos", "archivebox.fill", .Slate)
+    }
+    if id == "code" {
+        return ("Código", "chevron.left.forwardslash.chevron.right", .Indigo)
+    }
+    if id == "app" {
+        return ("Aplicaciones", "square.grid.2x2.fill", .Sky)
+    }
+    return ("Otros", "doc.fill", .Slate)
+}
+
+pub fn collect_kind_buckets(entries: Vec<FileEntry>, idxs: Vec<u64>) -> Vec<KindBucket> {
+    let order: Vec<str> = ["video", "image", "audio", "pdf", "document", "archive", "code", "other"]
+    let counts: Vec<u64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let bytes: Vec<u64> = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let i: u64 = 0u64
+    while i < idxs.len() {
+        let e = entries[idxs[i]]
+        if !e.is_dir {
+            let id = bucket_id_of(e)
+            let k: u64 = 0u64
+            while k < order.len() {
+                if order[k] == id {
+                    counts[k] = counts[k] + 1u64
+                    bytes[k] = bytes[k] + e.size_bytes
+                }
+                k += 1u64
+            }
+        }
+        i += 1u64
+    }
+    let out: Vec<KindBucket> = []
+    let k: u64 = 0u64
+    while k < order.len() {
+        if counts[k] > 0u64 {
+            let (label, symbol, tone) = bucket_meta(order[k])
+            out.push(KindBucket {
+                id: order[k].clone()
+                label: label
+                symbol: symbol
+                tone: tone
+                count: counts[k]
+                bytes: bytes[k]
+            })
+        }
+        k += 1u64
+    }
+    return out
+}
+
+pub fn folder_tone(name: str) -> FolderTone {
+    let low = fold_ascii(name)
+    if low.contains("download") || low.contains("descarga") || low.contains("screen") || low.contains("captura") {
+        return .Sage
+    }
+    if low.contains("video") || low.contains("movie") || low.contains("pelicul") || low.contains("clip") {
+        return .Teal
+    }
+    if low.contains("image") || low.contains("photo") || low.contains("picture") || low.contains("imagen") || low.contains("foto") {
+        return .Amber
+    }
+    if low.contains("music") || low.contains("musica") || low.contains("audio") || low.contains("midi") || low.contains("sample") || low.contains("sound") {
+        return .Plum
+    }
+    if low.contains("pdf") || low.contains("factura") || low.contains("design") || low.contains("disen") {
+        return .Rose
+    }
+    if low.contains("preset") || low.contains("serum") || low.contains("synth") || low.contains("plugin") || low.contains("code") || low.contains("dev") || low.contains("src") || low.contains("project") || low.contains("proyect") {
+        return .Indigo
+    }
+    if low.contains("instalador") || low.contains("comprimid") || low.contains("archive") || low.contains("zip") || low.contains("dmg") || low.contains("backup") {
+        return .Slate
+    }
+    // Default folders use signature Apple macOS Sky Blue for cohesive Finder harmony
+    return .Sky
+}
+
+pub fn folder_glyph(name: str) -> str {
+    let low = fold_ascii(name)
+    if low.contains("application") || low.contains("aplicacion") {
+        return "square.grid.2x2.fill"
+    }
+    if low.contains("desktop") || low.contains("escritorio") {
+        return "macwindow"
+    }
+    if low.contains("library") || low.contains("libreria") || low.contains("biblioteca") {
+        return "books.vertical.fill"
+    }
+    if low.contains("public") || low.contains("publico") {
+        return "person.2.fill"
+    }
+    if low.contains("download") || low.contains("descarga") {
+        return "arrow.down.circle.fill"
+    }
+    if low.contains("video") || low.contains("movie") || low.contains("pelicul") || low.contains("clip") {
+        return "film.fill"
+    }
+    if low.contains("image") || low.contains("photo") || low.contains("picture") || low.contains("imagen") || low.contains("foto") {
+        return "photo.fill"
+    }
+    if low.contains("midi") || low.contains("music") || low.contains("musica") || low.contains("audio") || low.contains("sample") || low.contains("sound") || low.contains("splice") {
+        return "music.note"
+    }
+    if low.contains("preset") || low.contains("serum") || low.contains("synth") || low.contains("plugin") {
+        return "slider.horizontal.3"
+    }
+    if low.contains("pdf") {
+        return "doc.richtext.fill"
+    }
+    if low.contains("doc") {
+        return "doc.text.fill"
+    }
+    if low.contains("screen") || low.contains("captura") {
+        return "camera.viewfinder"
+    }
+    if low.contains("instalador") || low.contains("comprimid") || low.contains("archive") || low.contains("zip") || low.contains("dmg") || low.contains("backup") {
+        return "archivebox.fill"
+    }
+    if low.contains("code") || low.contains("dev") || low.contains("src") || low.contains("project") || low.contains("proyect") {
+        return "chevron.left.forwardslash.chevron.right"
+    }
+    return "folder.fill"
+}
+
+pub fn is_text_ext(ext: str) -> bool {
+    return ext == "blood" || ext == "rs" || ext == "swift" || ext == "ts" || ext == "tsx"
+        || ext == "js" || ext == "jsx" || ext == "py" || ext == "go" || ext == "c"
+        || ext == "h" || ext == "m" || ext == "mm" || ext == "cpp" || ext == "json"
+        || ext == "toml" || ext == "yaml" || ext == "yml" || ext == "html" || ext == "css"
+        || ext == "sh" || ext == "metal" || ext == "wgsl" || ext == "sql" || ext == "md"
+        || ext == "txt" || ext == "csv"
+}
+
+pub fn compact_path(path: str, home: str) -> str {
+    if !home.is_empty() && path == home {
+        return "~"
+    }
+    if !home.is_empty() && path.starts_with(home) && path.len() > home.len() {
+        let rest = path[home.len()..path.len()].clone()
+        return "~$rest"
+    }
+    return path.clone()
+}
+
+/// Archives the system can open: `bsdtar`, `gunzip` and `bunzip2` read all of these, RAR included.
+pub fn can_extract(e: FileEntry) -> bool {
+    let x = e.ext
+    let low = ascii_lower(e.name)
+    if x == "xz" { return low.ends_with(".tar.xz") }
+    return !e.is_dir && (x == "zip" || x == "rar" || x == "7z" || x == "tar" || x == "gz" || x == "tgz" || x == "bz2"
+        || x == "tbz" || x == "txz" || x == "iso" || x == "cab" || x == "jar" || x == "cpgz")
+}
+
+/// "informe.tar.gz" gives "informe"; "nota.txt.gz" gives "nota.txt".
+pub fn archive_stem(name: str) -> str {
+    let low = ascii_lower(name)
+    for end in [".tar.gz", ".tar.bz2", ".tar.xz"] {
+        if low.ends_with(end) && name.len() > end.len() { return name[0u64..name.len() - end.len()].clone() }
+    }
+    return drop_ext(name)
+}
+
+pub fn drop_ext(name: str) -> str {
+    let i = name.len()
+    while i > 1u64 {
+        i -= 1u64
+        if name.byte(i) == 46u8 { return name[0u64..i].clone() }
+    }
+    return name.clone()
+}
+
+pub fn base_name(path: str) -> str {
+    let i = path.len()
+    while i > 0u64 {
+        if path.byte(i - 1u64) == 47u8 { return path[i..path.len()].clone() }
+        i -= 1u64
+    }
+    return path.clone()
+}
+
+pub fn parent_dir(path: str) -> str {
+    let up = std.path.parent(path) catch { NotFound { .. } => "/" }
+    return if up.is_empty() { "/" } else { up }
+}
+
+pub fn is_picked(t: FolderTab, path: str) -> bool {
+    return t.selected_path == path || t.marked.contains(path)
+}
+
+/// Everything selected in a tab, in listing order.
+pub fn picked_entries(t: FolderTab) -> Vec<FileEntry> {
+    let out: Vec<FileEntry> = []
+    if t.selected_path.is_empty() { return out }
+    for e in t.entries {
+        if is_picked(t, e.path) { out.push(e.clone()) }
+    }
+    return out
+}
+
+pub fn trace_total(s: AppState, only_selected: bool) -> u64 {
+    let sum: u64 = 0u64
+    for t in s.traces {
+        if !only_selected || t.selected { sum += t.size_bytes }
+    }
+    return sum
+}

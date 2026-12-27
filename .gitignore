@@ -1,0 +1,6 @@
+.DS_Store
+/velo
+/velo-dev
+*.app/
+# Working captures: they may show personal files. Public ones live in docs/images.
+/screenshots/

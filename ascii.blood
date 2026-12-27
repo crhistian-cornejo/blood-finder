@@ -1,0 +1,221 @@
+namespace velo
+
+// Moving pictures made of characters. Each scene is a pure function of size and time that returns
+// one string per row, so the same code paints the background, the welcome cards and the captures.
+
+const RAMP: str = " .:-=+*#%@"
+
+fn shade(k: f32) -> u8 {
+    let i = if k <= 0.0 { 0.0 } else if k >= 0.999 { 9.0 } else { k * 10.0 }
+    return RAMP.byte(i.to_u64())
+}
+
+fn row_str(b: std.bytes.Bytes) -> str {
+    return b.to_str() catch { std.Malformed { .. } => "" }
+}
+
+fn noise(x: u64, y: u64) -> u64 {
+    let h = (x * 374_761u64 + y * 668_265u64 + 97u64) % 1_000_003u64
+    return (h * (h % 60_493u64 + 19_990u64) + 789_221u64) % 1_000_003u64
+}
+
+pub fn art_rows(art: Art, cols: u64, rows: u64, ms: u64) -> Vec<str> {
+    match art {
+        .Off => []
+        .Waves => waves(cols, rows, ms)
+        .Lava => lava(cols, rows, ms)
+        .Rain => rain(cols, rows, ms)
+        .Donut => donut(cols, rows, ms)
+    }
+}
+
+fn seconds(ms: u64) -> f32 {
+    // Wraps after two hours: far enough for nobody to see the seam, close enough to stay precise.
+    return (ms % 7_200_000u64).to_f32() / 1000.0
+}
+
+/// Slow interfering waves, like light on the bottom of a pool.
+fn waves(cols: u64, rows: u64, ms: u64) -> Vec<str> {
+    let t = seconds(ms)
+    let out: Vec<str> = []
+    let cx = cols.to_f32() * (0.62 + 0.18 * std.f32.sin(t * 0.21))
+    let cy = rows.to_f32() * (0.55 + 0.20 * std.f32.cos(t * 0.17))
+    // Two of the four waves repeat along rows and diagonals: worked out once per frame.
+    let along: Vec<f32> = Vec.with_capacity<f32>(cols)
+    let c: u64 = 0u64
+    while c < cols {
+        along.push(std.f32.sin(c.to_f32() * 0.075 + t * 0.5))
+        c += 1u64
+    }
+    let slant: Vec<f32> = Vec.with_capacity<f32>(cols + rows * 2u64)
+    let d: u64 = 0u64
+    while d < cols + rows * 2u64 {
+        slant.push(std.f32.sin(d.to_f32() * 0.065 + t * 0.35))
+        d += 1u64
+    }
+    let y: u64 = 0u64
+    while y < rows {
+        let fy = y.to_f32()
+        let line = std.bytes.Bytes.with_capacity(cols)
+        let side = std.f32.sin(fy * 0.24 - t * 0.55)
+        let x: u64 = 0u64
+        while x < cols {
+            let fx = x.to_f32()
+            let dx = (fx - cx) * 0.5
+            let dy = fy - cy
+            let ring = std.f32.sin(std.f32.sqrt(dx * dx + dy * dy) * 0.42 - t * 0.9)
+            let sum = along[x] + side + ring + slant[x + y * 2u64]
+            line.push_byte(shade(sum * 0.28))
+            x += 1u64
+        }
+        out.push(row_str(line))
+        y += 1u64
+    }
+    return out
+}
+
+/// Drops that swell, touch and part.
+fn lava(cols: u64, rows: u64, ms: u64) -> Vec<str> {
+    let t = seconds(ms)
+    let w = cols.to_f32()
+    let h = rows.to_f32() * 2.0
+    let bx: [f32; 6] = [0.0; 6]
+    let by: [f32; 6] = [0.0; 6]
+    let br: [f32; 6] = [0.0; 6]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let k = i.to_f32()
+        bx[i] = w * (0.5 + 0.42 * std.f32.sin(t * (0.11 + 0.023 * k) + k * 2.1))
+        by[i] = h * (0.5 + 0.46 * std.f32.cos(t * (0.17 + 0.019 * k) + k * 1.3))
+        br[i] = (h + w) * (0.045 + 0.012 * std.f32.sin(k * 1.9 + t * 0.3))
+        i += 1u64
+    }
+    let out: Vec<str> = []
+    let y: u64 = 0u64
+    while y < rows {
+        let fy = y.to_f32() * 2.0
+        let line = std.bytes.Bytes.with_capacity(cols)
+        let x: u64 = 0u64
+        while x < cols {
+            let fx = x.to_f32()
+            let sum: f32 = 0.0
+            let b: u64 = 0u64
+            while b < 6u64 {
+                let dx = fx - bx[b]
+                let dy = fy - by[b]
+                sum += br[b] * br[b] / (dx * dx + dy * dy + 1.0)
+                b += 1u64
+            }
+            line.push_byte(shade((sum - 0.42) * 0.85))
+            x += 1u64
+        }
+        out.push(row_str(line))
+        y += 1u64
+    }
+    return out
+}
+
+/// Falling code. Every column has its own speed, length and phase.
+fn rain(cols: u64, rows: u64, ms: u64) -> Vec<str> {
+    let glyphs = "01<>/\\|=+*#%&$:;{}[]blood"
+    let out: Vec<str> = []
+    let y: u64 = 0u64
+    while y < rows {
+        let line = std.bytes.Bytes.with_capacity(cols)
+        let x: u64 = 0u64
+        while x < cols {
+            let seed = noise(x, 7u64)
+            let step = 70u64 + seed % 110u64
+            let tail = 5u64 + seed % 11u64
+            let span = rows + tail + seed % 23u64
+            let head = (ms / step + seed) % span
+            let lit = x % 2u64 == 0u64 && y <= head && head - y < tail
+            line.push_byte(if lit { glyphs.byte(noise(x + y * 131u64, ms / 700u64 + seed % 5u64) % glyphs.len()) } else { 32u8 })
+            x += 1u64
+        }
+        out.push(row_str(line))
+        y += 1u64
+    }
+    return out
+}
+
+/// The classic turning ring, lit from above.
+fn donut(cols: u64, rows: u64, ms: u64) -> Vec<str> {
+    let t = seconds(ms)
+    let n = cols * rows
+    let ink: Vec<u8> = Vec.filled<u8>(n, 32u8)
+    let near: Vec<f32> = Vec.filled<f32>(n, 0.0)
+    let ca = std.f32.cos(t * 0.45)
+    let sa = std.f32.sin(t * 0.45)
+    let cb = std.f32.cos(t * 0.23)
+    let sb = std.f32.sin(t * 0.23)
+    let w = cols.to_f32()
+    let h = rows.to_f32()
+    let size = if w * 0.5 < h { w * 0.5 } else { h }
+    let grow = size * 0.86
+    let u: f32 = 0.0
+    while u < 6.2832 {
+        let cu = std.f32.cos(u)
+        let su = std.f32.sin(u)
+        let v: f32 = 0.0
+        while v < 6.2832 {
+            let cv = std.f32.cos(v)
+            let sv = std.f32.sin(v)
+            let ring = 2.0 + cu
+            let px = ring * (cb * cv + sa * sb * sv) - su * ca * sb
+            let py = ring * (sb * cv - sa * cb * sv) + su * ca * cb
+            let d = 1.0 / (6.0 + ca * ring * sv + su * sa)
+            let sx = w * 0.5 + grow * 2.0 * d * px
+            let sy = h * 0.5 - grow * d * py
+            let lum = cv * cu * sb - ca * cu * sv - sa * su + cb * (ca * su - cu * sa * sv)
+            if sx >= 0.0 && sx < w && sy >= 0.0 && sy < h {
+                let at = sy.to_u64() * cols + sx.to_u64()
+                if at < n && d > near[at] {
+                    near[at] = d
+                    ink[at] = shade(0.16 + (if lum > 0.0 { lum * 0.58 } else { 0.0 }))
+                }
+            }
+            v += 0.055
+        }
+        u += 0.13
+    }
+    let out: Vec<str> = []
+    let y: u64 = 0u64
+    while y < rows {
+        let line = std.bytes.Bytes.with_capacity(cols)
+        let x: u64 = 0u64
+        while x < cols {
+            line.push_byte(ink[y * cols + x])
+            x += 1u64
+        }
+        out.push(row_str(line))
+        y += 1u64
+    }
+    return out
+}
+
+const ART_LINE: f32 = 14.0
+
+fn f_art() -> ui.Font { ui.Font { face: ui.FACE_MONO, explicit_face: true, size_pt: 11.0, letter_spacing: 0.0 } }
+
+/// Fills `w` x `h` points. `from` and `to` are the opacity of the first and the last row.
+pub fn draw_art(mut v: ui.View<Msg>, key: str, art: Art, w: f32, h: f32, ms: u64, ink: ui.Color, from: f32, to: f32) {
+    if art is .Off || w < 40.0 || h < 40.0 { return }
+    let cell = v.measure_text("MMMMMMMMMM", f_art()) * 0.1
+    if cell < 2.0 { return }
+    let cols = (w / cell).to_u64() + 1u64
+    let rows = (h / ART_LINE).to_u64() + 1u64
+    let lines = art_rows(art, cols, rows, ms)
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        v.decorative()
+        let i: u64 = 0u64
+        while i < lines.len() {
+            let k = i.to_f32() / rows.to_f32()
+            let st = v.style(ui.Style { font: f_art(), color: .Some(ink.with_alpha(from + (to - from) * k)) })
+            v.row_ix(i, ui.Box { w: .Fixed { pt: w + cell }, h: .Fixed { pt: ART_LINE }, style: v.style(ui.Style { clip_children: false }) }) { mut v =>
+                v.text("t", lines[i], st)
+            }
+            i += 1u64
+        }
+    }
+}

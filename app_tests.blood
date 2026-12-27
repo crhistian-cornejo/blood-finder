@@ -1,0 +1,145 @@
+namespace velo
+
+// Runs the real interface without a window: clicks and keys go through the same path as on screen.
+
+fn entry(dir: str, name: str, is_dir: bool) -> FileEntry {
+    let (cat, ext) = classify_entry(name, is_dir)
+    return FileEntry { name: name.clone(), path: "$dir/$name", is_dir: is_dir, is_hidden: false, size_bytes: 10u64, child_count: 1u64, category: cat, ext: ext }
+}
+
+fn sample(dir: str) -> AppState {
+    let t = FolderTab { id: 1u64, current_dir: dir.clone(), group_by_kind: false, sort_by: .Name }
+    for n in ["a", "b", "c", "d"] { t.entries.push(entry(dir, n, true)) }
+    return AppState { home_dir: dir.clone(), headless: true, show_inspector: false, sidebar: .Closed, left_pane: PaneState { tabs: [move t] } }
+}
+
+fn press(move kind: ui.InputKind, mods: ui.Mods) -> ui.InputEvent {
+    return ui.InputEvent { kind: move kind, x: 5.0, y: 6.0, rect: ui.Rect { x: 100.0, y: 200.0, w: 50.0, h: 50.0 }, mods: mods, time_ns: 1u64 }
+}
+
+test "each kind of press on an entry asks for the right thing" {
+    let none = ui.Mods {}
+    assert entry_input(press(.Down { button: .Left, clicks: 1u32 }, none), .Left, "/x", true) is .Pass
+    assert entry_input(press(.Down { button: .Left, clicks: 2u32 }, none), .Left, "/x", true) is .Send(.OpenSelectedOrEntry { .. })
+    assert entry_input(press(.Down { button: .Left, clicks: 1u32 }, ui.Mods { cmd: true }), .Left, "/x", true) is .Send(.ToggleMark { .. })
+    assert entry_input(press(.Down { button: .Left, clicks: 1u32 }, ui.Mods { shift: true }), .Left, "/x", true) is .Send(.ExtendMark { .. })
+    match entry_input(press(.Down { button: .Right, clicks: 1u32 }, none), .Left, "/x", true) {
+        .Send(.OpenMenu { x, y, .. }) => { assert x == 105.0 && y == 206.0 }
+        _ => { assert false }
+    }
+}
+
+test "marks grow, shrink and stretch" {
+    let s = sample("/z")
+    let t = s.left_pane.tabs[0u64].clone()
+    t.selected_path = "/z/b"
+    toggle_mark(mut t, "/z/d")
+    assert t.marked.len() == 2u64 && picked_entries(t).len() == 2u64
+    toggle_mark(mut t, "/z/d")
+    assert t.marked.len() == 1u64 && t.selected_path == "/z/b"
+    extend_mark(mut t, "/z/d")
+    assert picked_entries(t).len() == 3u64 && t.selected_path == "/z/b"
+    extend_mark(mut t, "/z/a")
+    assert picked_entries(t).len() == 2u64
+}
+
+test "the uninstaller refuses anything that is not a leftover" {
+    let s = AppState { home_dir: "/Users/ana" }
+    for bad in ["/", "/Users/ana", "/Users/ana/Library", "/Users/ana/Library/Caches", "/Users/ana/Library/Application Support", "/Users/ana/Documents/tesis", "/Library/LaunchDaemons",
+        "/System/Library/x", "/Users/ana/Library/Caches/../../Documents", "/Users/otra/Library/Caches/x", "/Applications", "/Applications/Utilities", "/usr/bin/x", "/Users/ana/Library/Caches/"] {
+        assert !may_remove(s, bad)
+    }
+    for good in ["/Applications/Demo.app", "/Users/ana/Library/Caches/com.demo", "/Library/LaunchDaemons/com.demo.plist", "/Users/ana/Library/Preferences/com.demo.plist"] {
+        assert may_remove(s, good)
+    }
+}
+
+test "paths are copied in every style" {
+    assert shell_quoted("/a/it's ñ") == "'/a/it'\\''s ñ'"
+    assert url_encoded("/a b/ñ.txt") == "/a%20b/%C3%B1.txt"
+    assert archive_stem("x.tar.gz") == "x" && archive_stem("nota.txt.gz") == "nota.txt" && base_name("/a/b.c") == "b.c"
+}
+
+test "scenes always return full rows" {
+    for a in [Art.Waves, Art.Lava, Art.Rain, Art.Donut] {
+        for ms in [0u64, 12_345u64, 7_199_999u64] {
+            let r = art_rows(a, 61u64, 17u64, ms)
+            assert r.len() == 17u64
+            for line in r { assert line.len() == 61u64 }
+        }
+    }
+}
+
+test "click selects, two clicks open, Command-A takes all, Escape clears" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = sample("/z")
+        let sh = ui.Window.open(700.0, 500.0, "t", .Light, ui.SurfaceMode.Headless { scale: .Retina2x, min_w_pt: 200.0, min_h_pt: 200.0 })
+        defer sh.close()
+        let sess = ui.Session.open<Msg>(256u64, 700.0, 500.0)
+        sess.set_motion(.Instant)
+        let _ = sess.scene.step_host_with(s, mut sh, draw_app)
+        // The first tile sits under the toolbar, at the left.
+        sess.scene.input_with(mut s, .Down { x: 90.0, y: 110.0 }, draw_app, quiet)
+        sess.scene.input_with(mut s, .Up { x: 90.0, y: 110.0 }, draw_app, quiet)
+        let _ = sess.scene.step_host_with(s, mut sh, draw_app)
+        assert s.left_pane.tabs[0u64].selected_path == "/z/a"
+        sess.scene.input_with(mut s, .Down { x: 90.0, y: 110.0 }, draw_app, quiet)
+        sess.scene.input_with(mut s, .Up { x: 90.0, y: 110.0 }, draw_app, quiet)
+        assert s.app_query.contains("open /z/a")
+        sess.scene.input_with(mut s, .Key { key: .Char { ch: 97u32 }, mods: ui.Mods { cmd: true } }, draw_app, quiet)
+        assert s.left_pane.tabs[0u64].marked.len() == 4u64
+        sess.scene.input_with(mut s, .Key { key: .Space }, draw_app, quiet)
+        assert s.app_query.contains("look")
+        sess.scene.input_with(mut s, .Key { key: .Escape }, draw_app, quiet)
+        assert s.app_query.contains("escape")
+    }
+}
+
+/// Only the messages these tests need, and none that touch the disk. `app_query` keeps the diary.
+fn quiet(mut s: AppState, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move m {
+        .SelectEntry { pane, path } => on_tab(mut s, pane) { mut t => t.selected_path = path.clone() }
+        .OpenSelectedOrEntry { path, .. } => s.app_query = "${s.app_query} open $path"
+        .QuickLook => s.app_query = "${s.app_query} look"
+        .CancelConfirm => s.app_query = "${s.app_query} escape"
+        .SelectAll => on_tab(mut s, .Left) { mut t =>
+            t.marked = []
+            for e in t.entries { t.marked.push(e.path.clone()) }
+        }
+        .OpenMenu { path, x, y, .. } => {
+            on_tab(mut s, .Left) { mut t => t.selected_path = path.clone() }
+            s.menu = CtxMenu { open: true, on_entry: true, x: x, y: y }
+        }
+        .MenuAim { page } => {
+            s.menu.aim = page
+            s.menu.page = page
+        }
+        _ => {}
+    }
+    return cmds
+}
+
+test "resting on an arrow row unfolds its panel, without a click" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = sample("/z")
+        on_tab(mut s, .Left) { mut t => t.selected_path = "/z/a" }
+        s.menu = CtxMenu { open: true, on_entry: true, x: 100.0, y: 60.0 }
+        let sh = ui.Window.open(700.0, 560.0, "t", .Light, ui.SurfaceMode.Headless { scale: .Retina2x, min_w_pt: 200.0, min_h_pt: 200.0 })
+        defer sh.close()
+        let sess = ui.Session.open<Msg>(256u64, 700.0, 560.0)
+        sess.set_motion(.Instant)
+        let _ = sess.scene.step_host_with(s, mut sh, draw_app)
+        let (paths_y, pack_y, _) = menu_marks(picked_here(s), true)
+        sess.scene.input_with(mut s, .Move { x: 200.0, y: 60.0 + paths_y + 14.0 }, draw_app, quiet)
+        assert s.menu.page is .Paths
+        let _ = sess.scene.step_host_with(s, mut sh, draw_app)
+        // Into the panel: it stays.
+        sess.scene.input_with(mut s, .Move { x: 420.0, y: 60.0 + paths_y + 14.0 }, draw_app, quiet)
+        assert s.menu.page is .Paths
+        sess.scene.input_with(mut s, .Move { x: 200.0, y: 60.0 + pack_y + 14.0 }, draw_app, quiet)
+        assert s.menu.page is .Pack
+        let _ = sess.scene.step_host_with(s, mut sh, draw_app)
+        sess.scene.input_with(mut s, .Move { x: 200.0, y: 60.0 + 20.0 }, draw_app, quiet)
+        assert s.menu.page is .Main
+    }
+}

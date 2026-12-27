@@ -1,0 +1,747 @@
+namespace velo
+
+// What the person can do to files and apps. Every action is a background job; nothing here blocks.
+
+pub fn picked_here(s: AppState) -> Vec<FileEntry> {
+    let p = pane_ref(s, live_side(s))
+    if p.tabs.len() == 0u64 { return [] }
+    return picked_entries(p.tabs[safe_tab_idx(p)])
+}
+
+pub fn many_label(items: Vec<FileEntry>) -> str {
+    if items.len() == 1u64 { return items[0u64].name.clone() }
+    return "${items.len()} elementos"
+}
+
+// ============================================================================
+// SELECTION
+// ============================================================================
+
+/// Entries in the order they are drawn, so ranges and arrows match what is on screen.
+pub fn display_order(t: FolderTab) -> Vec<u64> {
+    let idxs = visible_entries(t)
+    if !(t.view_mode is .Grid) { return idxs }
+    let (dirs, apps, files) = split_stage(t, idxs)
+    let out: Vec<u64> = []
+    for i in dirs { out.push(i) }
+    for i in apps { out.push(i) }
+    if !t.group_by_kind || t.kind_lens_on || !t.search_query.is_empty() {
+        for i in files { out.push(i) }
+    }
+    return out
+}
+
+fn toggle_mark(mut t: FolderTab, path: str) {
+    if t.marked.len() == 0u64 && !t.selected_path.is_empty() { t.marked.push(t.selected_path.clone()) }
+    if t.marked.contains(path) {
+        let kept: Vec<str> = []
+        for m in t.marked {
+            if m != path { kept.push(m.clone()) }
+        }
+        t.marked = move kept
+        t.selected_path = if t.marked.len() > 0u64 { t.marked[t.marked.len() - 1u64].clone() } else { "" }
+    } else {
+        t.marked.push(path.clone())
+        t.selected_path = path.clone()
+    }
+}
+
+/// Selects everything between the current entry and `path`.
+fn extend_mark(mut t: FolderTab, path: str) {
+    let order = display_order(t)
+    let a: i64 = -1i64
+    let b: i64 = -1i64
+    let i: u64 = 0u64
+    while i < order.len() {
+        if t.entries[order[i]].path == t.selected_path { a = i.to_i64() }
+        if t.entries[order[i]].path == path { b = i.to_i64() }
+        i += 1u64
+    }
+    if b < 0i64 { return }
+    if a < 0i64 { a = b }
+    let lo = if a < b { a } else { b }
+    let hi = if a < b { b } else { a }
+    t.marked = []
+    let k = lo
+    while k <= hi {
+        t.marked.push(t.entries[order[k.to_u64()]].path.clone())
+        k += 1i64
+    }
+    if t.selected_path.is_empty() { t.selected_path = path.clone() }
+}
+
+/// A group selection lives only while its main entry is still the selected one.
+fn sync_marks(mut s: AppState) {
+    on_all_tabs(mut s) { mut t =>
+        if t.marked.len() > 0u64 && !t.marked.contains(t.selected_path) { t.marked = [] }
+    }
+}
+
+/// Reloads every tab that shows `dir` and leaves `select` chosen there.
+fn refresh_dir(mut s: AppState, dir: str, select: str) needs { std.sys.Fs } {
+    on_all_tabs(mut s) { mut t =>
+        if t.current_dir == dir {
+            reload_tab(mut t, false, true)
+            if !select.is_empty() {
+                t.selected_path = select.clone()
+                t.marked = []
+            }
+        }
+    }
+}
+
+fn first_line_cols(text: str) -> Vec<str> {
+    let lines = text.lines()
+    if lines.len() == 0u64 { return [] }
+    return lines[0u64].split("\t")
+}
+
+// ============================================================================
+// COPY, MOVE, PASTE
+// ============================================================================
+
+fn start_transfer_paths(mut s: AppState, paths: Vec<str>, dir: str, moving: bool) needs { std.sys.Process } {
+    if paths.len() == 0u64 || dir.is_empty() { return }
+    let args: Vec<str> = [if moving { "move" } else { "copy" }, dir.clone()]
+    for p in paths { args.push(p.clone()) }
+    let label = if paths.len() == 1u64 { base_name(paths[0u64]) } else { "${paths.len()} elementos" }
+    if !start_job_with(mut s, .Transfer, dir, args, label, 0u64, 0u64, "") {
+        toast(mut s, "No se pudo empezar la copia", true)
+    }
+}
+
+fn start_transfer(mut s: AppState, items: Vec<FileEntry>, dir: str, moving: bool) needs { std.sys.Process } {
+    let paths: Vec<str> = []
+    for e in items { paths.push(e.path.clone()) }
+    start_transfer_paths(mut s, paths, dir, moving)
+}
+
+fn to_other_pane(mut s: AppState, moving: bool) needs { std.sys.Process } {
+    s.menu.open = false
+    if !s.split_enabled { return }
+    let dir = side_dir(s, other_pane(s.active_pane))
+    start_transfer(mut s, picked_here(s), dir, moving)
+}
+
+fn finish_transfer(mut s: AppState, j: Job, text: str) needs { std.sys.Fs } {
+    let moving = j.args.len() > 0u64 && j.args[0u64] == "move"
+    let good: u64 = 0u64
+    let bad: u64 = 0u64
+    let last = ""
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() >= 2u64 && c[0u64] == "ok" {
+            good += 1u64
+            last = c[1u64].clone()
+        } else {
+            bad += 1u64
+        }
+    }
+    if moving {
+        let from: Vec<str> = []
+        let i: u64 = 2u64
+        while i < j.args.len() {
+            let d = parent_dir(j.args[i])
+            if !from.contains(d) { from.push(d) }
+            i += 1u64
+        }
+        for d in from { refresh_dir(mut s, d, "") }
+    }
+    refresh_dir(mut s, j.path, last)
+    let place = tab_title_for_path(j.path, s.home_dir, s.icloud_dir)
+    if bad > 0u64 || good == 0u64 {
+        toast(mut s, if good > 0u64 { "$good listos, $bad no se pudieron" } else if moving { "No se pudo mover a $place" } else { "No se pudo copiar a $place" }, true)
+    } else {
+        toast(mut s, if moving { "Movido a $place" } else { "Copiado en $place" }, false)
+    }
+}
+
+fn copy_files(mut s: AppState, cutting: bool) needs { std.sys.Process } {
+    s.menu.open = false
+    let items = picked_here(s)
+    if items.len() == 0u64 { return }
+    let paths: Vec<str> = []
+    for e in items { paths.push(e.path.clone()) }
+    s.cut = if cutting { paths.clone() } else { [] }
+    let _ = start_job_with(mut s, .CopyFiles, paths[0u64], paths, "", 0u64, 8_000u64, "")
+    let what = many_label(items)
+    toast(mut s, if cutting { "«$what» listo para mover" } else { "«$what» copiado" }, false)
+}
+
+fn paste_files(mut s: AppState) needs { std.sys.Process } {
+    s.menu.open = false
+    let dir = side_dir(s, live_side(s))
+    let _ = start_job(mut s, .PasteFiles, dir, "", 0u64, 8_000u64)
+}
+
+/// The system clipboard decides: a file copied in Finder after a cut here wins.
+fn finish_paste(mut s: AppState, j: Job, text: str) needs { std.sys.Process } {
+    let paths: Vec<str> = []
+    for ln in text.lines() {
+        if ln.starts_with("/") { paths.push(ln.clone()) }
+    }
+    if paths.len() == 0u64 {
+        toast(mut s, "No hay archivos en el portapapeles", true)
+        return
+    }
+    let moving = s.cut.len() > 0u64 && s.cut.len() == paths.len()
+    for p in paths {
+        if !s.cut.contains(p) { moving = false }
+    }
+    s.cut = []
+    start_transfer_paths(mut s, paths, j.path, moving)
+}
+
+/// 0 path, 1 name, 2 quoted for Terminal, 3 file:// link, 4 folder.
+fn copy_paths(mut s: AppState, style: u64) needs { std.sys.Process } {
+    s.menu.open = false
+    let paths: Vec<str> = []
+    for e in picked_here(s) { paths.push(e.path.clone()) }
+    if paths.len() == 0u64 {
+        let dir = side_dir(s, live_side(s))
+        if dir.is_empty() { return }
+        paths.push(dir)
+    }
+    let out: Vec<str> = []
+    for p in paths {
+        out.push(if style == 1u64 {
+            base_name(p)
+        } else if style == 2u64 {
+            shell_quoted(p)
+        } else if style == 3u64 {
+            "file://${url_encoded(p)}"
+        } else if style == 4u64 {
+            parent_dir(p)
+        } else {
+            p.clone()
+        })
+    }
+    let ok = copy_to_clipboard(std.text.join(out, if style == 2u64 { " " } else { "\n" }))
+    let many = out.len() > 1u64
+    let note = match style {
+        1u64 => if many { "Nombres copiados" } else { "Nombre copiado" }
+        3u64 => if many { "Enlaces copiados" } else { "Enlace copiado" }
+        _ => if many { "${out.len()} rutas copiadas" } else { "Ruta copiada" }
+    }
+    toast(mut s, if ok { note } else { "No se pudo copiar" }, !ok)
+}
+
+fn shell_quoted(p: str) -> str {
+    return "'${p.replace("'", "'\\''")}'"
+}
+
+fn url_encoded(p: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.with_capacity(p.len() + 16u64)
+    let i: u64 = 0u64
+    while i < p.len() {
+        let b = p.byte(i)
+        let plain = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 45u8 && b <= 57u8) || b == 95u8 || b == 126u8
+        if plain {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37u8)
+            out.push_byte(hex.byte((b / 16u8).to_u64()))
+            out.push_byte(hex.byte((b % 16u8).to_u64()))
+        }
+        i += 1u64
+    }
+    return out.to_str() catch { std.Malformed { .. } => p.clone() }
+}
+
+// ============================================================================
+// ARCHIVES
+// ============================================================================
+
+fn work_path(s: AppState, dir: str, ext: str) -> str {
+    let tag = base_name(s.tmp_dir)
+    let cut = if tag.len() > 6u64 { tag[tag.len() - 6u64..tag.len()].clone() } else { tag }
+    return std.path.join(dir, ".bf-$cut-${s.next_job}$ext")
+}
+
+fn start_pack(mut s: AppState, format: str) needs { std.sys.Fs, std.sys.Process } {
+    s.menu.open = false
+    if format == "rar" && !s.has_rar {
+        toast(mut s, "Crear .rar necesita la herramienta «rar» de RARLAB. Abrirlos sí funciona.", true)
+        return
+    }
+    let items = picked_here(s)
+    if items.len() == 0u64 { return }
+    if s.tmp_dir.is_empty() { s.tmp_dir = make_tmp_dir() }
+    let dir = parent_dir(items[0u64].path)
+    let first = items[0u64]
+    let stem = if items.len() > 1u64 { "Archivos" } else if first.is_dir { first.name.clone() } else { drop_ext(first.name) }
+    let ext = ".$format"
+    let dest = free_path(dir, stem, ext)
+    let work = work_path(s, dir, ext)
+    let args: Vec<str> = [format.clone(), dest.clone(), work.clone(), dir.clone()]
+    for e in items { args.push(e.name.clone()) }
+    if !start_job_with(mut s, .Compress, dest, args, base_name(dest), 0u64, 0u64, work) {
+        toast(mut s, "No se pudo comprimir", true)
+    }
+}
+
+fn extract_one(mut s: AppState, e: FileEntry) needs { std.sys.Fs, std.sys.Process } {
+    if s.tmp_dir.is_empty() { s.tmp_dir = make_tmp_dir() }
+    let dir = parent_dir(e.path)
+    let work = work_path(s, dir, "")
+    if !start_job_with(mut s, .Extract, e.path, [e.path.clone(), dir, archive_stem(e.name), work.clone()], e.name, 0u64, 0u64, work) {
+        toast(mut s, "No se pudo descomprimir", true)
+    }
+}
+
+fn finish_pack(mut s: AppState, j: Job, text: str) needs { std.sys.Fs } {
+    let c = first_line_cols(text)
+    let packing = j.kind is .Compress
+    if c.len() >= 2u64 && c[0u64] == "ok" {
+        refresh_dir(mut s, parent_dir(c[1u64]), c[1u64])
+        toast(mut s, if packing { "«${base_name(c[1u64])}» creado" } else { "Descomprimido en «${base_name(c[1u64])}»" }, false)
+        return
+    }
+    drop_work(j.work)
+    toast(mut s, if packing { "No se pudo crear «${j.label}»" } else { "«${j.label}» está dañado o pide contraseña" }, true)
+}
+
+fn cancel_one(mut s: AppState, id: u64) needs { std.sys.Fs, std.sys.Process } {
+    let kept: Vec<Job> = []
+    let hit: Option<Job> = .None
+    for j in s.jobs {
+        if j.id == id { hit = .Some(j.clone()) } else { kept.push(j.clone()) }
+    }
+    s.jobs = move kept
+    if hit is .Some(j) {
+        cancel_job(j.out)
+        drop_work(j.work)
+        toast(mut s, "Cancelado", false)
+    }
+}
+
+// ============================================================================
+// TRASH AND UNDO
+// ============================================================================
+
+fn finish_trash(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Process } {
+    let gone: Vec<str> = []
+    let back: Vec<(str, str)> = []
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() >= 2u64 && c[0u64] == "ok" {
+            gone.push(c[1u64].clone())
+            if c.len() >= 3u64 && !c[2u64].is_empty() { back.push((c[2u64].clone(), c[1u64].clone())) }
+        }
+    }
+    s.leaving = []
+    on_all_tabs(mut s) { mut t =>
+        let kept: Vec<FileEntry> = []
+        for e in t.entries {
+            if !gone.contains(e.path) { kept.push(e.clone()) }
+        }
+        t.entries = move kept
+        if gone.contains(t.selected_path) {
+            t.selected_path = ""
+            t.marked = []
+        }
+    }
+    s.disk = scan_disk_stats()
+    if gone.len() < j.args.len() {
+        toast(mut s, if gone.len() == 0u64 { "No se pudo mover «${j.label}» a la Papelera" } else { "${gone.len()} en la Papelera, ${j.args.len() - gone.len()} no se pudieron mover" }, true)
+        return
+    }
+    toast(mut s, if gone.len() == 1u64 { "«${trim_display(j.label, 32u64)}» está en la Papelera" } else { "${j.label} en la Papelera" }, false)
+    s.undo = move back
+    s.toast_undo = s.undo.len() > 0u64
+}
+
+fn undo_trash(mut s: AppState) needs { std.sys.Process } {
+    if s.undo.len() == 0u64 { return }
+    let args: Vec<str> = []
+    for u in s.undo {
+        args.push(u.0.clone())
+        args.push(u.1.clone())
+    }
+    let first = s.undo[0u64].1.clone()
+    s.undo = []
+    s.toast_msg = ""
+    let _ = start_job_with(mut s, .Restore, first, args, "", 0u64, 20_000u64, "")
+}
+
+fn finish_restore(mut s: AppState, j: Job, text: str) needs { std.sys.Fs } {
+    let bad = text.trim().is_empty()
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() >= 2u64 && c[0u64] == "ok" { refresh_dir(mut s, parent_dir(c[1u64]), c[1u64]) } else { bad = true }
+    }
+    toast(mut s, if bad { "macOS no dejó recuperarlo: sigue en la Papelera" } else { "Recuperado" }, bad)
+    let _ = j
+}
+
+// ============================================================================
+// MORE INFORMATION
+// ============================================================================
+
+/// Reads the facts of the selected entry, one at a time however fast the selection moves.
+fn sync_details(mut s: AppState) needs { std.sys.Process } {
+    if !(s.tab is .Folders) || (!s.show_inspector && !s.info_open) { return }
+    let items = picked_here(s)
+    if items.len() != 1u64 {
+        if s.info_open && items.len() == 0u64 { s.info_open = false }
+        return
+    }
+    let path = items[0u64].path.clone()
+    if s.info.path != path {
+        s.info = EntryInfo { path: path.clone() }
+    }
+    if s.info.rows.len() > 0u64 { return }
+    for j in s.jobs {
+        if j.kind is .Details { return }
+    }
+    let _ = start_job(mut s, .Details, path, "", 0u64, 8_000u64)
+}
+
+fn finish_details(mut s: AppState, j: Job, text: str) {
+    if s.info.path != j.path { return }
+    let rows: Vec<(str, str)> = []
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() >= 2u64 && !c[1u64].trim().is_empty() { rows.push((c[0u64].clone(), c[1u64].trim())) }
+    }
+    if rows.len() == 0u64 { rows.push(("", "")) }
+    s.info.rows = move rows
+}
+
+pub fn info_value(s: AppState, key: str) -> str {
+    for r in s.info.rows {
+        if r.0 == key { return r.1.clone() }
+    }
+    return ""
+}
+
+// ============================================================================
+// UNINSTALLER
+// ============================================================================
+
+const OWN_ID: str = "dev.blood.finder"
+
+fn start_apps(mut s: AppState) needs { std.sys.Process } {
+    if s.apps_loading || s.removal.active { return }
+    let home = s.home_dir.clone()
+    s.apps_loading = start_job(mut s, .ListApps, home, "", 0u64, 30_000u64)
+    if !s.apps_loading { s.apps_loaded = true }
+}
+
+fn finish_apps(mut s: AppState, text: str) needs { std.sys.Process } {
+    let old = s.apps.clone()
+    let out: Vec<AppInfo> = []
+    let paths: Vec<str> = []
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() < 5u64 || c[1u64] == OWN_ID { continue }
+        let app = AppInfo {
+            name: drop_ext(base_name(c[0u64]))
+            path: c[0u64].clone()
+            id: c[1u64].clone()
+            version: c[2u64].clone()
+            running: c[3u64] == "1"
+            admin: c[4u64] == "a"
+        }
+        for o in old {
+            if o.path == app.path {
+                app.size_bytes = o.size_bytes
+                app.sized = o.sized
+            }
+        }
+        paths.push(app.path.clone())
+        out.push(move app)
+    }
+    s.apps = move out
+    sort_apps(mut s.apps)
+    s.apps_loaded = true
+    s.apps_loading = paths.len() > 0u64 && start_job_with(mut s, .AppSizes, "", paths, "", 0u64, 120_000u64, "")
+}
+
+fn sort_apps(mut apps: Vec<AppInfo>) {
+    apps.sort_by { a, b =>
+        if a.size_bytes > b.size_bytes {
+            Ordering.Less
+        } else if a.size_bytes < b.size_bytes {
+            Ordering.Greater
+        } else if ascii_lower(a.name) < ascii_lower(b.name) {
+            Ordering.Less
+        } else {
+            Ordering.Greater
+        }
+    }
+}
+
+fn finish_app_sizes(mut s: AppState, text: str) {
+    let sizes = Map.new<str, u64>()
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() >= 2u64 { sizes.insert(c[1u64].clone(), parse_u64_safe(c[0u64]) * 1024u64) }
+    }
+    let i: u64 = 0u64
+    while i < s.apps.len() {
+        if sizes.lookup(s.apps[i].path) is .Some(b) {
+            s.apps[i].size_bytes = b
+            s.apps[i].sized = true
+        }
+        i += 1u64
+    }
+    sort_apps(mut s.apps)
+    s.apps_loading = false
+    // The app being looked at may have been opened before its size was known.
+    let k: u64 = 0u64
+    while k < s.traces.len() {
+        if (s.traces[k].why is .App) && s.traces[k].size_bytes == 0u64 && sizes.lookup(s.traces[k].path) is .Some(b) { s.traces[k].size_bytes = b }
+        k += 1u64
+    }
+}
+
+pub fn picked_app(s: AppState) -> Option<AppInfo> {
+    for a in s.apps {
+        if a.path == s.app_pick { return .Some(a.clone()) }
+    }
+    return .None
+}
+
+fn pick_app(mut s: AppState, path: str) needs { std.sys.Process } {
+    if s.removal.active { return }
+    s.app_pick = path.clone()
+    s.traces = []
+    s.removal = RemovalRun {}
+    s.traces_loading = false
+    if picked_app(s) is .Some(a) { start_traces(mut s, a) }
+}
+
+fn start_traces(mut s: AppState, a: AppInfo) needs { std.sys.Process } {
+    s.traces = [Trace { path: a.path.clone(), size_bytes: a.size_bytes, why: .App, admin: a.admin, selected: true }]
+    let args: Vec<str> = [s.home_dir.clone(), a.id.clone(), a.name.clone()]
+    for o in s.apps {
+        if o.path != a.path && !o.id.is_empty() { args.push(o.id.clone()) }
+    }
+    s.traces_loading = start_job_with(mut s, .Traces, a.path, args, "", 0u64, 60_000u64, "")
+}
+
+fn leave_app(mut s: AppState) {
+    if s.removal.active { return }
+    s.app_pick = ""
+    s.traces = []
+    s.traces_loading = false
+}
+
+/// Second lock after the scanner: only app bundles and entries inside known support folders may go.
+fn may_remove(s: AppState, path: str) -> bool {
+    if path.contains("/../") || path.ends_with("/..") || path.ends_with("/") || s.home_dir.len() < 2u64 { return false }
+    if path.ends_with(".app") && (path.starts_with("/Applications/") || path.starts_with("${s.home_dir}/Applications/")) { return true }
+    let deep = path.split("/").len()
+    let home_deep = s.home_dir.split("/").len()
+    // Always an entry inside a category folder, never the category itself.
+    if path.starts_with("${s.home_dir}/Library/") { return deep >= home_deep + 3u64 }
+    for d in ["/.config/", "/.cache/", "/.local/share/"] {
+        if path.starts_with("${s.home_dir}$d") { return true }
+    }
+    if path.starts_with("/Library/") { return deep >= 4u64 }
+    if path.starts_with("/var/folders/") { return deep >= 7u64 }
+    return false
+}
+
+fn finish_traces(mut s: AppState, j: Job, text: str) {
+    if s.app_pick != j.path || s.removal.active { return }
+    s.traces_loading = false
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() < 4u64 || !may_remove(s, c[3u64]) { continue }
+        let why: TraceWhy = if c[1u64] == "i" { .Id } else if c[1u64] == "x" { .Related } else { .Name }
+        let dup = false
+        for t in s.traces {
+            if t.path == c[3u64] { dup = true }
+        }
+        if dup { continue }
+        s.traces.push(Trace { path: c[3u64].clone(), size_bytes: parse_u64_safe(c[0u64]) * 1024u64, why: why, admin: c[2u64] == "a", selected: !(why is .Related) })
+    }
+    // The app first, then what it leaves behind from big to small, doubtful items last.
+    s.traces.sort_by { a, b =>
+        let ra: u64 = if a.why is .App { 0u64 } else if a.why is .Related { 2u64 } else { 1u64 }
+        let rb: u64 = if b.why is .App { 0u64 } else if b.why is .Related { 2u64 } else { 1u64 }
+        if ra != rb {
+            if ra < rb { Ordering.Less } else { Ordering.Greater }
+        } else if a.size_bytes > b.size_bytes {
+            Ordering.Less
+        } else if a.size_bytes < b.size_bytes {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+}
+
+fn set_trace_phase(mut s: AppState, paths: Vec<str>, phase: CleanPhase) {
+    let i: u64 = 0u64
+    while i < s.traces.len() {
+        if paths.contains(s.traces[i].path) { s.traces[i].phase = phase }
+        i += 1u64
+    }
+}
+
+fn begin_removal(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(app) = picked_app(s) else { return }
+    let run = RemovalRun { active: true }
+    let locked: Vec<str> = []
+    // The app goes first: if it cannot go, its data is left alone.
+    if app.admin { locked.push(app.path.clone()) } else { run.steps.push(RemovalStep { paths: [app.path.clone()], admin: false, is_app: true }) }
+    for t in s.traces {
+        if t.selected && t.admin && !(t.why is .App) && may_remove(s, t.path) { locked.push(t.path.clone()) }
+    }
+    if app.admin { run.steps.push(RemovalStep { paths: locked.clone(), admin: true, is_app: true }) }
+    for t in s.traces {
+        if t.selected && !t.admin && !(t.why is .App) && may_remove(s, t.path) { run.steps.push(RemovalStep { paths: [t.path.clone()], admin: false, is_app: false }) }
+    }
+    if !app.admin && locked.len() > 0u64 { run.steps.push(RemovalStep { paths: locked.clone(), admin: true, is_app: false }) }
+    for st in run.steps { set_trace_phase(mut s, st.paths, .Queued) }
+    run.quitting = app.running && !app.id.is_empty()
+    s.removal = move run
+    if s.removal.quitting && start_job(mut s, .Quit, app.id, app.name, 0u64, 15_000u64) { return }
+    s.removal.quitting = false
+    run_removal_step(mut s)
+}
+
+fn finish_quit(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Process } {
+    if !s.removal.active { return }
+    s.removal.quitting = false
+    if text.trim() == "ok" {
+        run_removal_step(mut s)
+        return
+    }
+    // It may be asking to save something: never pull the app from under the person.
+    s.removal = RemovalRun {}
+    let i: u64 = 0u64
+    while i < s.traces.len() {
+        s.traces[i].phase = .Idle
+        i += 1u64
+    }
+    toast(mut s, "${j.label} sigue abierta. Ciérrala y vuelve a intentarlo.", true)
+}
+
+fn run_removal_step(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    while s.removal.at < s.removal.steps.len() {
+        let st = s.removal.steps[s.removal.at].clone()
+        let ok = if st.admin {
+            // No limit: macOS is waiting for the person to type a password.
+            let args: Vec<str> = [s.home_dir.clone(), base_name(s.home_dir)]
+            for p in st.paths { args.push(p.clone()) }
+            start_job_with(mut s, .Admin, st.paths[0u64], args, "", 0u64, 0u64, "")
+        } else {
+            start_job(mut s, .Trash, st.paths[0u64], "", 0u64, 60_000u64)
+        }
+        if ok {
+            set_trace_phase(mut s, st.paths, .Working)
+            return
+        }
+        set_trace_phase(mut s, st.paths, .Failed)
+        s.removal.failed += st.paths.len()
+        s.removal.at += 1u64
+    }
+    end_removal(mut s)
+}
+
+fn finish_removal_step(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Process } {
+    if !s.removal.active || s.removal.at >= s.removal.steps.len() { return }
+    let st = s.removal.steps[s.removal.at].clone()
+    if st.paths[0u64] != j.path { return }
+    let app_ok = true
+    for p in st.paths {
+        let good = !path_exists(p) && (st.admin || text.trim() == "ok")
+        set_trace_phase(mut s, [p.clone()], if good { .Done } else { .Failed })
+        if good {
+            for t in s.traces {
+                if t.path == p { s.removal.moved += t.size_bytes }
+            }
+            s.removal.count += 1u64
+        } else {
+            s.removal.failed += 1u64
+            if p == s.app_pick { app_ok = false }
+        }
+    }
+    s.removal.at += 1u64
+    if st.is_app && !app_ok {
+        s.removal.app_kept = true
+        s.removal.at = s.removal.steps.len()
+    }
+    run_removal_step(mut s)
+}
+
+fn end_removal(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    let i: u64 = 0u64
+    while i < s.traces.len() {
+        if s.traces[i].phase is .Queued { s.traces[i].phase = .Idle }
+        i += 1u64
+    }
+    s.removal.active = false
+    s.removal.finished = true
+    if picked_app(s) is .Some(a) && !s.removal.app_kept {
+        if !a.id.is_empty() && !a.id.starts_with("com.apple.") && !s.headless { let _ = start_job(mut s, .Forget, a.id, "", 0u64, 8_000u64) }
+    }
+    s.disk = scan_disk_stats()
+    refresh_dir(mut s, "/Applications", "")
+}
+
+// ============================================================================
+// REMEMBERED BETWEEN LAUNCHES
+// ============================================================================
+
+pub const ART_STEP_MS: u64 = 125u64
+
+fn prefs_file(s: AppState) -> str {
+    return "${s.home_dir}/Library/Application Support/Blood Finder/prefs"
+}
+
+fn yes_no(on: bool) -> str { if on { "1" } else { "0" } }
+
+fn prefs_text(s: AppState) -> str {
+    return "theme=${if s.theme_auto { "auto" } else { theme_label(s.theme) }}\nglass=${yes_no(s.liquid_glass)}\nart=${art_name(s.art)}\ntips=${yes_no(s.tips_on)}\ninspector=${yes_no(s.show_inspector)}\nwelcomed=${yes_no(!s.welcome_open || s.welcome_at + 1u64 == CARDS)}\n"
+}
+
+fn save_prefs(mut s: AppState) needs { std.sys.Fs } {
+    if s.headless { return }
+    let now = prefs_text(s)
+    if now == s.prefs_saved { return }
+    write_prefs(prefs_file(s), now)
+    s.prefs_saved = now
+}
+
+/// Reads what was chosen last time. Without a file this is the first launch: the welcome opens.
+fn load_prefs(mut s: AppState) needs { std.sys.Fs } {
+    let text = read_prefs(prefs_file(s))
+    s.welcome_open = !text.contains("welcomed=1")
+    for ln in text.lines() {
+        let at = ln.find("=") catch { NotFound { .. } => continue }
+        let k = ln[0u64..at].clone()
+        let val = ln[at + 1u64..ln.len()].clone()
+        if k == "theme" {
+            for one in [AppTheme.Claro, AppTheme.Papel, AppTheme.Oscuro, AppTheme.Medianoche, AppTheme.Grafito, AppTheme.Bosque] {
+                if theme_label(one) == val {
+                    s.theme = one
+                    s.theme_auto = false
+                }
+            }
+        }
+        if k == "glass" { s.liquid_glass = val == "1" }
+        if k == "tips" { s.tips_on = val == "1" }
+        if k == "inspector" { s.show_inspector = val == "1" }
+        if k == "art" {
+            for one in [Art.Off, Art.Waves, Art.Lava, Art.Rain, Art.Donut] {
+                if art_name(one) == val { s.art = one }
+            }
+        }
+    }
+    s.prefs_saved = text
+}
+
+/// The background moves eight times a second, and only while someone can see it.
+fn keep_art(mut s: AppState, mut cmds: ui.Cmds<Msg>) {
+    let wanted = !(s.art is .Off) || s.welcome_open
+    if wanted && s.awake && !s.headless && !s.art_ticking {
+        s.art_ticking = true
+        cmds.after(std.time.Duration { ns: 125_000_000i64 }, Msg.ArtTick)
+    }
+}

@@ -1,0 +1,764 @@
+namespace velo
+
+fn run_cmd(program: str, args: Vec<str>, timeout_sec: u64) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    let i: u64 = 0u64
+    while i < args.len() {
+        std.sys.arg(mut cmd, args[i])
+        i += 1u64
+    }
+    std.sys.timeout(mut cmd, timeout_sec * 1_000_000_000u64)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if out.timed_out {
+        return .None
+    }
+    return .Some(out.stdout)
+}
+
+fn run_cmd_ok(program: str, args: Vec<str>, timeout_sec: u64) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    let i: u64 = 0u64
+    while i < args.len() {
+        std.sys.arg(mut cmd, args[i])
+        i += 1u64
+    }
+    std.sys.timeout(mut cmd, timeout_sec * 1_000_000_000u64)
+    let out = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    if out.timed_out {
+        return false
+    }
+    return out.status is std.sys.Exit.Code { code: 0u8 }
+}
+
+fn split_ws(line: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8 || line.byte(i) == 13u8) {
+            i += 1u64
+        }
+        let start = i
+        while i < n && line.byte(i) != 32u8 && line.byte(i) != 9u8 && line.byte(i) != 13u8 {
+            i += 1u64
+        }
+        if i > start {
+            parts.push(line[start..i].clone())
+        }
+    }
+    return parts
+}
+
+fn parse_u64_safe(s: str) -> u64 {
+    let t = s.trim()
+    return std.num.parse_u64(t) catch {
+        std.Malformed { .. } => 0u64
+        std.Overflow { .. } => 0u64
+    }
+}
+
+pub fn get_home_dir() -> str needs { std.sys.Env } {
+    return std.sys.Env.var("HOME") ?? "/Users"
+}
+
+pub fn detect_system_dark() -> bool needs { std.sys.Process } {
+    let args: Vec<str> = ["read", "-g", "AppleInterfaceStyle"]
+    match run_cmd("defaults", args, 2u64) {
+        .Some(out) => ascii_lower(out.trim()) == "dark"
+        .None => false
+    }
+}
+
+pub fn list_tree_children(dir: str, depth: u64) -> Vec<TreeNode> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let out: Vec<TreeNode> = []
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let de = raw[i]
+        let hidden = de.hidden || de.name.starts_with(".")
+        // A .app symlink (Safari) is still an application: keep it as a leaf with its real icon.
+        let is_dir = (de.kind is std.sys.FileKind.Dir) || name_is_app(de.name)
+        if !hidden && is_dir && out.len() < 240u64 {
+            out.push(TreeNode {
+                path: std.path.join(dir, de.name)
+                name: de.name.clone()
+                depth: depth
+                expanded: false
+                is_app: is_app_bundle(de.name, true)
+            })
+        }
+        i += 1u64
+    }
+    if out.len() > 1u64 {
+        out.sort_by { a, b =>
+            let la = ascii_lower(a.name)
+            let lb = ascii_lower(b.name)
+            if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+        }
+    }
+    return out
+}
+
+pub fn seed_tree(home: str, icloud: str) -> Vec<TreeNode> needs { std.sys.Fs } {
+    let rows: Vec<TreeNode> = []
+    rows.push(TreeNode {
+        path: home.clone()
+        name: "Inicio"
+        depth: 0u64
+        expanded: false
+        is_app: false
+    })
+    let apps_ok = std.sys.Fs.exists("/Applications") catch { std.sys.IoError { .. } => false }
+    if apps_ok {
+        rows.push(TreeNode {
+            path: "/Applications"
+            name: "Aplicaciones"
+            depth: 0u64
+            expanded: false
+            is_app: false
+        })
+    }
+    let _ = icloud
+    return rows
+}
+
+pub fn toggle_tree(move rows: Vec<TreeNode>, path: str) -> Vec<TreeNode> needs { std.sys.Fs } {
+    let found: u64 = rows.len()
+    let i: u64 = 0u64
+    while i < rows.len() {
+        if rows[i].path == path {
+            found = i
+            break
+        }
+        i += 1u64
+    }
+    if found >= rows.len() || rows[found].is_app {
+        return rows
+    }
+    let base = rows[found].depth
+    let opening = !rows[found].expanded
+    let kids: Vec<TreeNode> = if opening {
+        list_tree_children(rows[found].path, base + 1u64)
+    } else {
+        []
+    }
+    let next: Vec<TreeNode> = []
+    let j: u64 = 0u64
+    while j < rows.len() {
+        if j == found {
+            let node = rows[j].clone()
+            node.expanded = opening
+            next.push(node)
+            let k: u64 = 0u64
+            while k < kids.len() {
+                next.push(kids[k].clone())
+                k += 1u64
+            }
+        } else if j > found && rows[j].depth > base {
+            // Drop the previous children of the toggled node.
+        } else {
+            next.push(rows[j].clone())
+        }
+        j += 1u64
+    }
+    return next
+}
+
+pub fn read_text_preview(path: str, ext: str, is_dir: bool) -> str needs { std.sys.Fs, std.sys.Process } {
+    if is_dir || !is_text_ext(ext) {
+        return ""
+    }
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return "" }
+    if st.len == 0u64 || st.len > 400000u64 {
+        return ""
+    }
+    let .Some(out) = run_cmd("/usr/bin/head", ["-n", "14", path.clone()], 2u64) else {
+        return ""
+    }
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out.byte(i) == 0u8 {
+            return ""
+        }
+        i += 1u64
+    }
+    return out
+}
+
+pub fn build_favorites(home: str, _icloud: str) -> Vec<FavoriteDir> needs { std.sys.Fs } {
+    let favs: Vec<FavoriteDir> = []
+    favs.push(FavoriteDir { label: "Inicio", path: home.clone(), symbol: "house" })
+
+    let candidates: Vec<(str, str, str)> = [
+        ("Escritorio", "$home/Desktop", "menubar.dock.rectangle"),
+        ("Descargas", "$home/Downloads", "arrow.down.circle"),
+        ("Documentos", "$home/Documents", "doc"),
+        ("Developer", "$home/Developer", "hammer"),
+        ("Aplicaciones", "/Applications", "square.grid.2x2"),
+    ]
+
+    let i: u64 = 0u64
+    while i < candidates.len() {
+        let (lbl, p, sym) = candidates[i]
+        let ok = std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false }
+        if ok {
+            favs.push(FavoriteDir { label: lbl.clone(), path: p.clone(), symbol: sym.clone() })
+        }
+        i += 1u64
+    }
+    return favs
+}
+
+pub fn scan_disk_stats() -> DiskStats needs { std.sys.Process } {
+    // Use `df -k /` on macOS APFS volume to get real total, used, and free space
+    let .Some(out) = run_cmd("/bin/df", ["-k", "/"], 4u64) else {
+        return DiskStats {}
+    }
+    let lines = out.lines()
+    if lines.len() < 2u64 {
+        return DiskStats {}
+    }
+    let cols = split_ws(lines[1u64])
+    if cols.len() < 4u64 {
+        return DiskStats {}
+    }
+    // df -k columns: Filesystem 1024-blocks Used Available Capacity ...
+    let total_kb = parse_u64_safe(cols[1u64])
+    let avail_kb = parse_u64_safe(cols[3u64])
+    let total_b = total_kb * 1024u64
+    let free_b = avail_kb * 1024u64
+    let used_b = if total_b > free_b { total_b - free_b } else { 0u64 }
+    return DiskStats {
+        total_bytes: total_b
+        used_bytes: used_b
+        free_bytes: free_b
+        loaded: total_b > 0u64
+    }
+}
+
+fn count_direct_children(dir: str) -> u64 needs { std.sys.Fs } {
+    let items = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return 0u64 }
+    return items.len()
+}
+
+pub fn list_directory(dir: str, show_hidden: bool) -> Vec<FileEntry> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return [] }
+    let out: Vec<FileEntry> = []
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let de = raw[i]
+        let hidden = de.hidden || de.name.starts_with(".")
+        if !show_hidden && hidden {
+            i += 1u64
+            continue
+        }
+        let full = std.path.join(dir, de.name)
+        let is_dir = (de.kind is std.sys.FileKind.Dir) || name_is_app(de.name)
+        let (cat, ext) = classify_entry(de.name, is_dir)
+        let sz: u64 = 0u64
+        let ccount: u64 = 0u64
+        let computed = !is_dir
+
+        if is_dir {
+            let sub = std.sys.Fs.list(full) catch { std.sys.IoError { .. } => [] }
+            ccount = sub.len()
+        } else {
+            let st = std.sys.Fs.lstat(full) catch {
+                std.sys.IoError { .. } => std.sys.Stat {
+                    kind: de.kind
+                    len: 0u64
+                    modified: std.time.Timestamp { ns: 0i64 }
+                    inode: 0u64
+                }
+            }
+            sz = st.len
+        }
+
+        out.push(FileEntry {
+            name: de.name.clone()
+            path: full
+            is_dir: is_dir
+            is_hidden: hidden
+            size_bytes: sz
+            child_count: ccount
+            category: cat
+            ext: ext
+            size_computed: computed
+        })
+        i += 1u64
+    }
+    return out
+}
+
+/// Applies the output of a background `du -k -d 1` to every direct subfolder.
+pub fn apply_folder_sizes(out: str, mut entries: Vec<FileEntry>) {
+    let size_map = Map.new<str, u64>()
+    let lines = out.lines()
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let ln = lines[i]
+        let tab_pos = ln.find("\t") catch { NotFound { .. } => 0u64 }
+        if tab_pos > 0u64 && tab_pos + 1u64 < ln.len() {
+            let kb = parse_u64_safe(ln[0u64..tab_pos].clone())
+            let p = ln[tab_pos + 1u64..ln.len()].trim()
+            size_map.insert(move p, kb * 1024u64)
+        }
+        i += 1u64
+    }
+
+    let j: u64 = 0u64
+    while j < entries.len() {
+        if entries[j].is_dir {
+            if size_map.lookup(entries[j].path) is .Some(sz) {
+                entries[j].size_bytes = sz
+                entries[j].size_computed = true
+            }
+        }
+        j += 1u64
+    }
+}
+
+pub fn sort_entries(mut entries: Vec<FileEntry>, by: SortBy, desc: bool) {
+    let n = entries.len()
+    if n < 2u64 {
+        return
+    }
+    entries.sort_by { a, b =>
+        // Folders always first when sorting by Name or Kind
+        let ord = match by {
+            .Name => {
+                if a.is_dir != b.is_dir {
+                    if a.is_dir { Ordering.Less } else { Ordering.Greater }
+                } else {
+                    let la = ascii_lower(a.name)
+                    let lb = ascii_lower(b.name)
+                    if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+                }
+            }
+            .Size => {
+                if a.size_bytes < b.size_bytes {
+                    Ordering.Less
+                } else if a.size_bytes > b.size_bytes {
+                    Ordering.Greater
+                } else if a.is_dir != b.is_dir {
+                    if a.is_dir { Ordering.Greater } else { Ordering.Less }
+                } else {
+                    let la = ascii_lower(a.name)
+                    let lb = ascii_lower(b.name)
+                    if la < lb { Ordering.Greater } else if la > lb { Ordering.Less } else { Ordering.Equal }
+                }
+            }
+            .Kind => {
+                if a.is_dir != b.is_dir {
+                    if a.is_dir { Ordering.Less } else { Ordering.Greater }
+                } else if a.ext < b.ext {
+                    Ordering.Less
+                } else if a.ext > b.ext {
+                    Ordering.Greater
+                } else {
+                    let la = ascii_lower(a.name)
+                    let lb = ascii_lower(b.name)
+                    if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+                }
+            }
+        }
+        if desc {
+            match ord {
+                Ordering.Less => Ordering.Greater
+                Ordering.Greater => Ordering.Less
+                Ordering.Equal => Ordering.Equal
+            }
+        } else {
+            ord
+        }
+    }
+}
+
+pub fn scan_mac_cleaner(home: str) -> (Vec<CleanCategory>, Vec<HeavyDownload>) needs { std.sys.Fs, std.sys.Process } {
+    let cats: Vec<CleanCategory> = []
+
+    // 1. User App Caches
+    let p_caches = "$home/Library/Caches"
+    cats.push(CleanCategory {
+        id: "user_caches"
+        title: "Cachés de aplicaciones"
+        subtitle: "~/Library/Caches"
+        path: p_caches.clone()
+        symbol: "app.dashed"
+        size_bytes: 0u64
+        item_count: count_direct_children(p_caches)
+        selected: true
+        pending: true
+        safe_auto: true
+    })
+
+    // 2. System & App Logs
+    let p_logs = "$home/Library/Logs"
+    cats.push(CleanCategory {
+        id: "user_logs"
+        title: "Registros de diagnóstico"
+        subtitle: "~/Library/Logs"
+        path: p_logs.clone()
+        symbol: "doc.text"
+        size_bytes: 0u64
+        item_count: count_direct_children(p_logs)
+        selected: true
+        pending: true
+        safe_auto: true
+    })
+
+    // 3. Xcode DerivedData
+    let p_xcode = "$home/Library/Developer/Xcode/DerivedData"
+    cats.push(CleanCategory {
+        id: "xcode_derived"
+        title: "Xcode DerivedData"
+        subtitle: "~/Library/Developer/Xcode/DerivedData"
+        path: p_xcode.clone()
+        symbol: "hammer"
+        size_bytes: 0u64
+        item_count: count_direct_children(p_xcode)
+        selected: true
+        pending: true
+        safe_auto: true
+    })
+
+    // 4. Dev & Package Caches (~/.cache)
+    let p_devcache = "$home/.cache"
+    cats.push(CleanCategory {
+        id: "dev_cache"
+        title: "Cachés de herramientas y paquetes"
+        subtitle: "~/.cache"
+        path: p_devcache.clone()
+        symbol: "shippingbox"
+        size_bytes: 0u64
+        item_count: count_direct_children(p_devcache)
+        selected: false
+        pending: true
+        safe_auto: true
+    })
+
+    // 5. Trash
+    let p_trash = "$home/.Trash"
+    cats.push(CleanCategory {
+        id: "trash"
+        title: "Papelera de macOS"
+        subtitle: "~/.Trash"
+        path: p_trash.clone()
+        symbol: "trash"
+        size_bytes: 0u64
+        item_count: count_direct_children(p_trash)
+        selected: true
+        pending: true
+        safe_auto: true
+    })
+
+    // 6. Heavy files in Downloads (> 25 MB) - never auto-selected
+    let heavy: Vec<HeavyDownload> = []
+    let p_dl = "$home/Downloads"
+    let dl_items = std.sys.Fs.list(p_dl) catch { std.sys.IoError { .. } => [] }
+    let i: u64 = 0u64
+    while i < dl_items.len() {
+        let de = dl_items[i]
+        if !(de.kind is std.sys.FileKind.Dir) && !de.name.starts_with(".") {
+            let full = std.path.join(p_dl, de.name)
+            let st = std.sys.Fs.lstat(full) catch {
+                std.sys.IoError { .. } => std.sys.Stat {
+                    kind: .Other
+                    len: 0u64
+                    modified: std.time.Timestamp { ns: 0i64 }
+                    inode: 0u64
+                }
+            }
+            if st.len >= 25_000_000u64 {
+                heavy.push(HeavyDownload {
+                    name: de.name.clone()
+                    path: full
+                    size_bytes: st.len
+                    selected: false
+                })
+            }
+        }
+        i += 1u64
+    }
+    heavy.sort_by { a, b =>
+        if a.size_bytes > b.size_bytes { Ordering.Less }
+        else if a.size_bytes < b.size_bytes { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+
+    return (cats, heavy)
+}
+
+fn strip_icloud_placeholder_name(name: str) -> str {
+    // macOS dataless iCloud placeholders are named `.foo.ext.icloud`
+    let s = name.clone()
+    if s.starts_with(".") && s.len() > 1u64 {
+        s = s[1u64..s.len()].clone()
+    }
+    if s.ends_with(".icloud") && s.len() > 7u64 {
+        s = s[0u64..s.len() - 7u64].clone()
+    }
+    return s
+}
+
+/// Lists iCloud Drive using the output of a background `du -k -d 1`.
+pub fn scan_icloud(icloud_dir: str, du_out: str) -> (bool, Vec<ICloudItem>, u64, u64, u64) needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(icloud_dir) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return (false, [], 0u64, 0u64, 0u64)
+    }
+
+    // Fast one-shot recursive size map for direct children of iCloud Drive
+    let size_map = Map.new<str, u64>()
+    if !du_out.is_empty() {
+        let lines = du_out.lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let ln = lines[li]
+            let tab_pos = ln.find("\t") catch { NotFound { .. } => 0u64 }
+            if tab_pos > 0u64 && tab_pos + 1u64 < ln.len() {
+                let kb = parse_u64_safe(ln[0u64..tab_pos].clone())
+                let p = ln[tab_pos + 1u64..ln.len()].trim()
+                size_map.insert(move p, kb * 1024u64)
+            }
+            li += 1u64
+        }
+    }
+
+    let raw = std.sys.Fs.list(icloud_dir) catch { std.sys.IoError { .. } => return (true, [], 0u64, 0u64, 0u64) }
+    let items: Vec<ICloudItem> = []
+    let local_bytes: u64 = 0u64
+    let local_count: u64 = 0u64
+    let cloud_only_count: u64 = 0u64
+
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let de = raw[i]
+        let is_placeholder = de.name.ends_with(".icloud")
+        if !is_placeholder && de.name.starts_with(".") {
+            i += 1u64
+            continue
+        }
+        let full = std.path.join(icloud_dir, de.name)
+        let is_dir = de.kind is std.sys.FileKind.Dir
+        let disp = if is_placeholder { strip_icloud_placeholder_name(de.name) } else { de.name.clone() }
+        let (cat, _ext) = classify_entry(disp, is_dir)
+        let sz: u64 = 0u64
+
+        if is_placeholder {
+            cloud_only_count += 1u64
+        } else {
+            if size_map.lookup(full) is .Some(msz) {
+                sz = msz
+            } else {
+                let st = std.sys.Fs.lstat(full) catch {
+                    std.sys.IoError { .. } => std.sys.Stat {
+                        kind: de.kind
+                        len: 0u64
+                        modified: std.time.Timestamp { ns: 0i64 }
+                        inode: 0u64
+                    }
+                }
+                sz = st.len
+            }
+            local_bytes += sz
+            local_count += 1u64
+        }
+
+        items.push(ICloudItem {
+            name: de.name.clone()
+            display_name: disp
+            path: full
+            is_dir: is_dir
+            is_cloud_only: is_placeholder
+            size_bytes: sz
+            category: cat
+        })
+        i += 1u64
+    }
+
+    items.sort_by { a, b =>
+        if a.is_cloud_only != b.is_cloud_only {
+            if a.is_cloud_only { Ordering.Greater } else { Ordering.Less }
+        } else if a.size_bytes > b.size_bytes {
+            Ordering.Less
+        } else if a.size_bytes < b.size_bytes {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    return (true, items, local_bytes, local_count, cloud_only_count)
+}
+
+pub fn open_external(path: str) -> bool needs { std.sys.Process } {
+    return run_cmd_ok("/usr/bin/open", [path.clone()], 4u64)
+}
+
+pub fn reveal_in_finder(path: str) -> bool needs { std.sys.Process } {
+    return run_cmd_ok("/usr/bin/open", ["-R", path.clone()], 4u64)
+}
+
+pub fn copy_to_clipboard(text: str) -> bool needs { std.sys.Process } {
+    let script = "printf '%s' \"$1\" | LC_ALL=en_US.UTF-8 /usr/bin/pbcopy"
+    return run_cmd_ok("/bin/sh", ["-c", script, "_", text.clone()], 3u64)
+}
+
+pub fn create_new_folder(parent: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let clean = name.trim()
+    if clean.is_empty() || clean.contains("/") || clean == "." || clean == ".." {
+        return .None
+    }
+    let target = std.path.join(parent, clean)
+    if path_exists(target) { return .None }
+    std.sys.Fs.make_dir_all(target) catch { std.sys.IoError { .. } => return .None }
+    return .Some(target)
+}
+
+pub fn rename_path(old_path: str, new_name: str) -> Option<str> needs { std.sys.Fs } {
+    let clean = new_name.trim()
+    if clean.is_empty() || clean.contains("/") || clean == "." || clean == ".." {
+        return .None
+    }
+    let parent = std.path.parent(old_path) catch { NotFound { .. } => return .None }
+    let target = std.path.join(parent, clean)
+    // A plain rename would silently replace a file that already has that name.
+    if ascii_lower(target) != ascii_lower(old_path) && path_exists(target) { return .None }
+    std.sys.Fs.rename(old_path, target) catch { std.sys.IoError { .. } => return .None }
+    return .Some(target)
+}
+
+/// A free name in `dir`: "nombre.ext", then "nombre 2.ext"...
+pub fn free_path(dir: str, stem: str, ext: str) -> str needs { std.sys.Fs } {
+    let out = std.path.join(dir, "$stem$ext")
+    let n: u64 = 2u64
+    while path_exists(out) && n < 1000u64 {
+        out = std.path.join(dir, "$stem $n$ext")
+        n += 1u64
+    }
+    return out
+}
+
+// ============================================================================
+// BACKGROUND JOBS — detached shell work, so every animation keeps running
+// ============================================================================
+
+pub fn make_tmp_dir() -> str needs { std.sys.Process } {
+    match run_cmd("/usr/bin/mktemp", ["-d", "-t", "blood-finder"], 2u64) {
+        .Some(out) => out.trim()
+        .None => ""
+    }
+}
+
+pub fn remove_tmp_dir(dir: str) needs { std.sys.Fs } {
+    if dir.contains("blood-finder") {
+        std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+fn job_script(kind: JobKind) -> str {
+    match kind {
+        // Without a UTF-8 locale `du` garbles accents and the whole answer becomes unreadable.
+        .Measure => "LC_ALL=en_US.UTF-8 /usr/bin/du -k -d 1 \"$1\""
+        .ScanCloud => "LC_ALL=en_US.UTF-8 /usr/bin/du -k -d 1 \"$1\""
+        // "kilobytes children", or "denied" when macOS privacy hides the folder.
+        .ScanItem => "if [ ! -e \"$1\" ]; then echo '0 0'; elif ! /bin/ls -A \"$1\" >/dev/null 2>&1; then echo denied; else k=$(/usr/bin/du -sk \"$1\" | /usr/bin/cut -f1); n=$(/bin/ls -A \"$1\" | /usr/bin/wc -l); echo \"$${k:-0} $$n\"; fi"
+        // Empties the folder and never removes the folder itself. Prints what is left.
+        .Clean => "/usr/bin/find \"$1\" -mindepth 1 -maxdepth 1 -exec /bin/rm -rf {} +; k=$(/usr/bin/du -sk \"$1\" | /usr/bin/cut -f1); n=$(/bin/ls -A \"$1\" | /usr/bin/wc -l); echo \"$${k:-0} $$n\""
+        .Trash => SH_TRASH
+        .Evict => "if /usr/bin/brctl evict \"$1\"; then echo ok; else echo fail; fi"
+        .TrashMany => SH_TRASHMANY
+        .Restore => SH_RESTORE
+        .Compress => SH_COMPRESS
+        .Extract => SH_EXTRACT
+        .Transfer => SH_TRANSFER
+        .Details => SH_DETAILS
+        .Hash => "/usr/bin/shasum -a 256 \"$1\" | /usr/bin/cut -c1-64"
+        .ListApps => SH_LISTAPPS
+        .AppSizes => SH_SIZES
+        .Traces => SH_TRACES
+        .Quit => SH_QUIT
+        .Admin => SH_ADMIN
+        // Camera, microphone, folders: whatever the person allowed is forgotten too.
+        .Forget => "/usr/bin/tccutil reset All \"$1\""
+        .CopyFiles => SH_COPYFILES
+        .PasteFiles => SH_PASTEFILES
+    }
+}
+
+/// Starts `kind` with `args` and returns at once. The result file is renamed into place when done.
+pub fn launch_job(kind: JobKind, out: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let wrap = r#"o="$1"; b="$2"; shift 2; ( /bin/sh -c "$b" _ "$@" >"$o.part" 2>/dev/null </dev/null & echo $! >"$o.pid"; wait; /bin/mv "$o.part" "$o" ) >/dev/null 2>&1 </dev/null &"#
+    let all: Vec<str> = ["-c", wrap, "_", out.clone(), job_script(kind)]
+    for a in args { all.push(a.clone()) }
+    return run_cmd_ok("/bin/sh", all, 5u64)
+}
+
+/// Space bar preview, the same panel Finder shows. A second call replaces the first.
+pub fn quick_look(tmp: str, path: str) -> bool needs { std.sys.Process } {
+    let script = r#"f="$1/look"; [ -f "$f" ] && /bin/kill "$(/bin/cat "$f")" 2>/dev/null; /usr/bin/qlmanage -p "$2" >/dev/null 2>&1 </dev/null & echo $! >"$f""#
+    return run_cmd_ok("/bin/sh", ["-c", script, "_", tmp.clone(), path.clone()], 3u64)
+}
+
+pub fn open_terminal(dir: str) -> bool needs { std.sys.Process } {
+    return run_cmd_ok("/usr/bin/open", ["-a", "Terminal", dir.clone()], 4u64)
+}
+
+/// Bytes written so far to an unfinished file.
+pub fn size_now(path: str) -> u64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return 0u64 }
+    return st.len
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    return std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// Removes the hidden leftovers of a cancelled archive job, and nothing else.
+pub fn drop_work(path: str) needs { std.sys.Fs } {
+    if base_name(path).starts_with(".bf-") && path_exists(path) {
+        std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => {} }
+    }
+}
+
+pub fn read_prefs(file: str) -> str needs { std.sys.Fs } {
+    return std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+pub fn write_prefs(file: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all(parent_dir(file)) catch { std.sys.IoError { .. } => return }
+    std.sys.write_text(file, text) catch { std.sys.IoError { .. } => {} }
+}
+
+/// The finished output, or `.None` while the job still runs.
+pub fn job_result(out: str) -> Option<str> needs { std.sys.Fs } {
+    let done = std.sys.Fs.exists(out) catch { std.sys.IoError { .. } => false }
+    if !done {
+        return .None
+    }
+    let text = std.sys.Fs.read_text(out) catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    return .Some(text)
+}
+
+/// Stops a read-only measurement that is no longer wanted.
+pub fn cancel_job(out: str) needs { std.sys.Process } {
+    // The script goes first: it must not see its tool stop and carry on with half a file.
+    let script = r#"p=$(/bin/cat "$1.pid" 2>/dev/null) && [ -n "$p" ] && { c=$(/usr/bin/pgrep -P "$p"); /bin/kill "$p" $c; sleep 0.05; }"#
+    let _ = run_cmd_ok("/bin/sh", ["-c", script, "_", out.clone()], 2u64)
+}
+
+/// Splits "kilobytes children" into bytes and a count.
+pub fn parse_size_count(out: str) -> (u64, u64) {
+    let cols = split_ws(out.trim())
+    if cols.len() < 2u64 {
+        return (0u64, 0u64)
+    }
+    return (parse_u64_safe(cols[0u64]) * 1024u64, parse_u64_safe(cols[1u64]))
+}
