@@ -116,7 +116,11 @@ fn menu_entry(s: AppState, items: Vec<FileEntry>, th: ThemeSpec, mut v: ui.View<
             } else if e.is_dir {
                 menu_row(mut v, "tab", "plus.square.on.square", "Abrir en otra pestaña", "", th, Msg.OpenInNewTab { pane: side, path: e.path.clone() })
             }
-            menu_row(mut v, "finder", "macwindow", "Mostrar en Finder", "", th, Msg.RevealPath { path: e.path.clone() })
+            if side is .Library {
+                menu_row(mut v, "finder", "folder", "Mostrar en su carpeta", "", th, Msg.ShowInPane { path: e.path.clone() })
+            } else {
+                menu_row(mut v, "finder", "macwindow", "Mostrar en Finder", "", th, Msg.RevealPath { path: e.path.clone() })
+            }
         } else {
             v.row("many", ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v =>
                 v.text("t", "${items.len()} elementos", v.style(txt(f_strong(), c_text(th))))
@@ -420,6 +424,7 @@ fn draw_keys_sheet(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
         ("Seleccionar todo", "⌘A"), ("Sumar a la selección", "⌘ clic"), ("Seleccionar un tramo", "⇧ clic"), ("Todas las acciones", "Clic derecho"),
         ("Copiar ruta", "⇧⌘C"), ("Más información", "⌥⌘I"), ("Nueva carpeta", "⇧⌘N"), ("Nueva pestaña", "⌘T"),
         ("Doble panel", "⌘\\"), ("Panel de detalles", "⌘I"), ("Mover a la Papelera", "⌘⌫"), ("Deshacer borrado", "⌘Z"),
+        ("PDFs", "⌘5"), ("Capturas", "⌘6"), ("Portapapeles", "⌘7"),
     ]
     let two = fr.vw >= 600.0
     let w: f32 = if two { 560.0 } else { fr.vw - 40.0 }

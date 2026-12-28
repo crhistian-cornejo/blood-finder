@@ -165,6 +165,10 @@ fn on_tab(mut s: AppState, side: PaneSide, change: |mut FolderTab| -> ()) {
             let i = safe_tab_idx(s.right_pane)
             if i < s.right_pane.tabs.len() { change(mut s.right_pane.tabs[i]) }
         }
+        .Library => {
+            let i = safe_tab_idx(s.library)
+            if i < s.library.tabs.len() { change(mut s.library.tabs[i]) }
+        }
     }
 }
 
@@ -186,6 +190,8 @@ fn side_dir(s: AppState, side: PaneSide) -> str {
     match side {
         .Left => active_tab_dir(s.left_pane)
         .Right => active_tab_dir(s.right_pane)
+        // Work on a library file happens next to it.
+        .Library => if active_tab_selected(s.library) is .Some(e) { parent_dir(e.path) } else { "" }
     }
 }
 
@@ -193,6 +199,7 @@ fn side_selected(s: AppState, side: PaneSide) -> Option<FileEntry> {
     match side {
         .Left => active_tab_selected(s.left_pane)
         .Right => active_tab_selected(s.right_pane)
+        .Library => active_tab_selected(s.library)
     }
 }
 
@@ -201,6 +208,7 @@ fn side_open(mut s: AppState, side: PaneSide, path: str) -> bool needs { std.sys
     match side {
         .Left => pane_navigate(mut s.left_pane, path)
         .Right => pane_navigate(mut s.right_pane, path)
+        .Library => false
     }
 }
 
@@ -220,6 +228,7 @@ fn side_refresh(mut s: AppState, side: PaneSide, select: str) needs { std.sys.Fs
                 if !select.is_empty() { s.right_pane.tabs[i].selected_path = select.clone() }
             }
         }
+        .Library => if !select.is_empty() { library_renamed(mut s, select) }
     }
 }
 
@@ -229,6 +238,7 @@ fn add_tab(mut s: AppState, side: PaneSide, dir: str) -> bool needs { std.sys.Fs
     match side {
         .Left => pane_add_tab(mut s.left_pane, id, dir)
         .Right => pane_add_tab(mut s.right_pane, id, dir)
+        .Library => false
     }
 }
 
@@ -404,6 +414,12 @@ fn finish_job(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Pr
             s.info.hashing = false
         }
         .PasteFiles => finish_paste(mut s, j, text)
+        .ScanPdfs => finish_library(mut s, LIB_PDFS, text)
+        .ScanShots => finish_library(mut s, LIB_SHOTS, text)
+        .Thumbs => finish_thumbs(mut s, j, text)
+        .ScanClips => finish_clips(mut s, text)
+        .ClipCopy => finish_clip_copy(mut s, text)
+        .ClipSave => finish_clip_save(mut s, text)
         .CopyFiles => if text.trim() != "ok" { toast(mut s, "No se pudo copiar", true) }
         .Forget => {}
         .Evict => {
@@ -606,6 +622,7 @@ fn init_state() -> AppState needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let t = FolderTab { id: s.next_tab_id, current_dir: start_dir }
     s.next_tab_id += 1u64
     s.left_pane.tabs.push(move t)
+    s.library.tabs = library_tabs()
     s.opening = true
     s.has_rar = path_exists("/opt/homebrew/bin/rar") || path_exists("/usr/local/bin/rar")
     s.tree = seed_tree(home, icloud)
@@ -620,11 +637,7 @@ fn load_first(mut s: AppState) needs { std.sys.Fs } {
 }
 
 fn sync_preview(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
-    let pane = match s.active_pane {
-        .Left => s.left_pane
-        .Right => if s.split_enabled { s.right_pane } else { s.left_pane }
-    }
-    match active_tab_selected(pane) {
+    match side_selected(s, live_side(s)) {
         .Some(e) => {
             if s.preview_path == e.path {
                 return
@@ -664,6 +677,7 @@ fn close_tab(mut s: AppState, side: PaneSide, ix: u64) {
         } else {
             let _ = pane_close_tab(mut s.right_pane, ix)
         }
+        .Library => {}
     }
 }
 
@@ -691,11 +705,16 @@ pub fn update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
         return
     }
     let toast_before = s.toast_rev
+    let pane_before = s.active_pane
     handle_msg(mut s, move msg, mut cmds)
+    // The library takes the keyboard while it is open; the folder panes keep whose turn it was.
+    if s.active_pane is .Library { s.active_pane = if pane_before is .Library { .Left } else { pane_before } }
     sync_preview(mut s)
     sync_marks(mut s)
     sync_details(mut s)
     sync_measures(mut s)
+    sync_thumbs(mut s)
+    keep_watching(mut s, mut cmds)
     save_prefs(mut s)
     keep_art(mut s, mut cmds)
     keep_ticking(mut s, mut cmds)
@@ -727,12 +746,18 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             } else if tab is .ICloud && !s.icloud_scanned {
                 start_cloud_scan(mut s)
             }
+            open_library(mut s)
         }
         .SetTheme { theme } => {
             s.theme = theme
             s.theme_auto = false
         }
         .ToggleLiquidGlass => s.liquid_glass = !s.liquid_glass
+        .ToggleMenuBar => {
+            s.menubar = !s.menubar
+            if !s.headless { sync_menubar(s.menubar) }
+            toast(mut s, if s.menubar { "Monitor activo en la barra de menú" } else { "Monitor de barra de menú desactivado" }, false)
+        }
         .ToggleAppearance => {
             s.appearance_open = !s.appearance_open
             s.options_open = false
@@ -779,6 +804,7 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             match pane {
                 .Left => if tab_idx < s.left_pane.tabs.len() { s.left_pane.active_tab = tab_idx }
                 .Right => if tab_idx < s.right_pane.tabs.len() { s.right_pane.active_tab = tab_idx }
+                .Library => {}
             }
         }
         .NewTab { pane, path } => {
@@ -797,6 +823,7 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             let ix = match side {
                 .Left => safe_tab_idx(s.left_pane)
                 .Right => safe_tab_idx(s.right_pane)
+                .Library => 0u64
             }
             close_tab(mut s, side, ix)
         }
@@ -824,6 +851,7 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             match pane {
                 .Left => pane_go_back(mut s.left_pane)
                 .Right => pane_go_back(mut s.right_pane)
+                .Library => {}
             }
         }
         .GoForward { pane } => {
@@ -831,6 +859,7 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             match pane {
                 .Left => pane_go_forward(mut s.left_pane)
                 .Right => pane_go_forward(mut s.right_pane)
+                .Library => {}
             }
         }
         .GoUp { pane } => {
@@ -838,6 +867,7 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             match pane {
                 .Left => pane_go_up(mut s.left_pane)
                 .Right => pane_go_up(mut s.right_pane)
+                .Library => {}
             }
         }
         .RefreshDir => match s.tab {
@@ -849,6 +879,9 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             .Cleaner => start_scan(mut s)
             .Apps => start_apps(mut s)
             .ICloud => start_cloud_scan(mut s)
+            .Pdfs => start_library(mut s, LIB_PDFS)
+            .Shots => start_library(mut s, LIB_SHOTS)
+            .Clipboard => start_clips(mut s)
         }
         .MeasureFolderSizes { pane } => {
             s.options_open = false
@@ -884,7 +917,7 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
         }
         .OpenSearch => {
             s.search_open = true
-            focus_field(SEARCH_AT, mut cmds)
+            focus_field(if in_library(s) { SEARCH_AT.replace("/folders/", "/library/") } else if s.tab is .Clipboard { SEARCH_AT.replace("/folders/", "/clipboard/") } else { SEARCH_AT.clone() }, mut cmds)
         }
         .SetSearch { pane, query } => {
             s.search_open = true
@@ -899,13 +932,14 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
             match pane {
                 .Left => pane_set_sort(mut s.left_pane, by)
                 .Right => pane_set_sort(mut s.right_pane, by)
+                .Library => pane_set_sort(mut s.library, by)
             }
         }
         .ChooseSort { pane, by } => on_tab(mut s, pane) { mut t =>
             if t.sort_by != by {
                 t.sort_by = by
-                t.sort_desc = by is .Size
-                sort_entries(mut t.entries, by, by is .Size)
+                t.sort_desc = by is .Size || by is .Date
+                sort_entries(mut t.entries, by, t.sort_desc)
             }
         }
         .FlipSort { pane } => on_tab(mut s, pane) { mut t =>
@@ -1005,6 +1039,29 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
         .SetICloudFilter { filter } => s.icloud_filter = filter
         .AskEvictICloud { path, label } => s.confirm = .EvictICloud { path: path, label: label }
 
+        // ---- Clipboard ----
+        .SetClipQuery { query } => s.clip_query = query
+        .SetClipFilter { filter } => s.clip_filter = filter
+        .CopyClip { id } => copy_clip(mut s, id)
+        .LookClip { id } => if clip_by(s, id) is .Some(c) {
+            if s.tmp_dir.is_empty() { s.tmp_dir = make_tmp_dir() }
+            let _ = quick_look(s.tmp_dir, clip_payload(s, c))
+        }
+        .SaveClip { id } => save_clip(mut s, id)
+        .PinClip { id } => pin_clip(mut s, id)
+        .DropClip { id } => drop_clip(mut s, id)
+        .AskClearClips => s.confirm = .ClearClips
+        .ToggleClips => s.clips_on = !s.clips_on
+        .ShowClipImages => {
+            s.tab = .Clipboard
+            s.clip_filter = .Images
+            s.clip_query = ""
+        }
+        .ClipTick => {
+            s.clips_watching = false
+            if s.tab is .Clipboard || s.tab is .Shots { watch_clips(mut s) }
+        }
+
         // ---- Sheets and toast ----
         .ConfirmExecute => {
             let act = s.confirm.clone()
@@ -1019,6 +1076,7 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
                     }
                 }
                 .CleanSelectedMac => begin_clean(mut s)
+                .ClearClips => clear_clips(mut s)
                 .EvictICloud { path, label } => {
                     if start_job(mut s, .Evict, path, label, 0u64, 30_000u64) {
                         s.evicting_path = path.clone()
@@ -1204,6 +1262,26 @@ fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { st
     }
 }
 
+/// Reads a library section the first time it is opened, and the clipboard every time.
+fn open_library(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    if in_library(s) {
+        let at = if s.tab is .Shots { LIB_SHOTS } else { LIB_PDFS }
+        s.library.active_tab = at
+        s.search_open = false
+        if !s.library.tabs[at].dir_sizes_loaded { start_library(mut s, at) }
+    }
+    if s.tab is .Clipboard || s.tab is .Shots { start_clips(mut s) }
+}
+
+/// Looks for new copies about once a second while they can be seen, also with another app in front:
+/// that is where people copy from.
+fn keep_watching(mut s: AppState, mut cmds: ui.Cmds<Msg>) {
+    if (s.tab is .Clipboard || s.tab is .Shots) && !s.headless && !s.clips_watching {
+        s.clips_watching = true
+        cmds.after(std.time.Duration { ns: 1_000_000_000i64 }, Msg.ClipTick)
+    }
+}
+
 fn commit_name(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
     let side = live_side(s)
     let made: Option<str> = match s.naming {
@@ -1240,7 +1318,8 @@ fn activate_entry(mut s: AppState, pane: PaneSide, path: str, is_dir: bool) need
 }
 
 fn is_launch_binary(path: str) -> bool {
-    return path.ends_with("/MacOS/Velo") || path.ends_with("/velo") || path.ends_with("/Velo")
+    return path.ends_with("/MacOS/BloodFinder") || path.ends_with("/blood-finder") || path.ends_with("/BloodFinder")
+        || path.ends_with("/MacOS/Velo") || path.ends_with("/velo") || path.ends_with("/Velo")
 }
 
 fn missing_stat() -> std.sys.Stat {
@@ -1259,6 +1338,7 @@ fn settle(mut s: AppState) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } 
         std.time.sleep(std.time.Duration { ns: 80_000_000i64 })
         poll_jobs(mut s)
         sync_measures(mut s)
+        sync_thumbs(mut s)
     }
 }
 
@@ -1294,7 +1374,7 @@ pub fn main() -> u8 {
             let val = if ai + 1u64 < args.len() { args[ai + 1u64].clone() } else { "" }
             let used: u64 = 2u64
             if a == "--tab" {
-                state.tab = if val == "cleaner" { .Cleaner } else if val == "apps" { .Apps } else if val == "icloud" { .ICloud } else { .Folders }
+                state.tab = if val == "cleaner" { .Cleaner } else if val == "apps" { .Apps } else if val == "icloud" { .ICloud } else if val == "pdfs" { .Pdfs } else if val == "shots" { .Shots } else if val == "clipboard" { .Clipboard } else { .Folders }
             } else if a == "--theme" {
                 let tn = ascii_lower(val)
                 for one in [AppTheme.Claro, AppTheme.Papel, AppTheme.Oscuro, AppTheme.Medianoche, AppTheme.Grafito, AppTheme.Bosque] {
@@ -1330,6 +1410,7 @@ pub fn main() -> u8 {
                     state.liquid_glass = false
                 } else if a == "--list" {
                     on_tab(mut state, .Left) { mut t => t.view_mode = .List }
+                    on_tab(mut state, .Library) { mut t => t.view_mode = .List }
                 } else if a == "--split" {
                     open_split(mut state)
                 } else if a.contains("/") && !is_launch_binary(a) {
@@ -1356,6 +1437,7 @@ pub fn main() -> u8 {
         } else if state.tab is .ICloud {
             start_cloud_scan(mut state)
         }
+        open_library(mut state)
         sync_preview(mut state)
 
         if !shot_path.is_empty() || !film_dir.is_empty() {
@@ -1365,6 +1447,7 @@ pub fn main() -> u8 {
         }
 
         load_prefs(mut state)
+        if state.menubar { sync_menubar(true) }
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
         let started = false
@@ -1386,6 +1469,12 @@ pub fn main() -> u8 {
             { _id, s, mut v => draw_app(s, mut v) },
             { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) },
         ) {
+            if state.thumb_queue.len() > 0u64 {
+                let _ = r.with_window(ui.app.MAIN) { mut w => load_thumbs(mut state, mut w, 3u64) }
+                r.invalidate(ui.app.MAIN)
+                // The next batch starts, or the next few are decoded, on the following turn.
+                r.send(mut state, ui.app.MAIN, Msg.Noop, { mut s, move msg, mut cmds => update(mut s, move msg, mut cmds) })
+            }
             // The first turn opens the window; then the first folder starts measuring itself.
             // The background rests while another app is in front.
             if r.window(ui.app.MAIN) is .Some(w) && w.focused != state.awake {
@@ -1436,7 +1525,11 @@ fn capture(mut s: AppState, shot: str, film: str, act: str, show: str, w: f32, h
         s.welcome_open = true
         s.welcome_at = (show.byte(2u64) - 48u8).to_u64()
     }
-    if s.tab is .Folders {
+    if show.starts_with("group:") {
+        update(mut s, Msg.OpenKind { pane: side, bucket: show[6u64..show.len()].clone() }, mut cmds)
+        settle(mut s)
+    }
+    if s.tab is .Folders || in_library(s) {
         update(mut s, Msg.Noop, mut cmds)
         settle(mut s)
     }
@@ -1448,6 +1541,11 @@ fn capture(mut s: AppState, shot: str, film: str, act: str, show: str, w: f32, h
     let sh = ui.Window.open(w, h, "Blood Finder", th, ui.SurfaceMode.Headless { scale: .Retina2x, min_w_pt: 200.0, min_h_pt: 200.0 })
     defer sh.close()
     sh.core.sidebar_w = SIDEBAR_W
+    while s.thumb_queue.len() > 0u64 {
+        load_thumbs(mut s, mut sh, THUMB_MAX)
+        sync_thumbs(mut s)
+        settle(mut s)
+    }
     let sess = ui.Session.open<Msg>(256u64, w, h)
     sess.set_motion(if film.is_empty() { .Instant } else { .Full })
     let i: u64 = 0u64

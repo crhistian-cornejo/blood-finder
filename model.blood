@@ -69,6 +69,12 @@ pub enum JobKind {
     Forget
     CopyFiles
     PasteFiles
+    ScanPdfs
+    ScanShots
+    Thumbs
+    ScanClips
+    ClipCopy
+    ClipSave
 }
 
 /// One shell command running in the background; `out` appears on disk when it finishes.
@@ -217,12 +223,17 @@ pub enum Tab {
     Cleaner
     Apps
     ICloud
+    Pdfs
+    Shots
+    Clipboard
 }
 
 @derive(Copy, Eq)
 pub enum PaneSide {
     Left
     Right
+    // PDFs and captures: listings that belong to no folder.
+    Library
 }
 
 @derive(Copy, Eq)
@@ -230,6 +241,7 @@ pub enum SortBy {
     Name
     Size
     Kind
+    Date
 }
 
 @derive(Copy, Eq)
@@ -277,6 +289,10 @@ pub struct FileEntry {
     category: FileCategory
     ext: str
     size_computed: bool = false
+    // Filled in the library only: what it is, or when it was made.
+    group: str = ""
+    stamp: u64 = 0u64
+    pages: u64 = 0u64
 }
 
 pub struct FolderTab {
@@ -375,6 +391,7 @@ pub enum ConfirmAction {
     TrashPaths { paths: Vec<str>, label: str }
     RemoveApp
     CleanSelectedMac
+    ClearClips
     EvictICloud { path: str, label: str }
 }
 
@@ -453,6 +470,7 @@ pub struct AppState {
     removal: RemovalRun = RemovalRun {}
 
     // Looks, guidance and what is remembered between launches
+    menubar: bool = true
     art: Art = .Waves
     art_ms: u64 = 0u64
     art_ticking: bool = false
@@ -475,6 +493,24 @@ pub struct AppState {
     icloud_filter: ICloudFilter = .All
     evicting_path: str = ""
 
+    // Library: PDFs and captures, with their previews
+    library: PaneState = PaneState {}
+    thumbs: Vec<Thumb> = []
+    // Previews ready on disk, waiting for the window: (file, picture).
+    thumb_queue: Vec<(str, str)> = []
+
+    // Clipboard history
+    clips: Vec<Clip> = []
+    clips_on: bool = true
+    clips_loaded: bool = false
+    clips_denied: bool = false
+    clips_today: u64 = 0u64
+    clips_yesterday: u64 = 0u64
+    clips_seen: i64 = 0i64
+    clips_watching: bool = false
+    clip_filter: ClipFilter = .All
+    clip_query: str = ""
+
     // Global UX Feedback & Safety
     confirm: ConfirmAction = .None
     toast_msg: str = ""
@@ -495,6 +531,7 @@ pub enum Msg {
     SwitchTab { tab: Tab }
     SetTheme { theme: AppTheme }
     ToggleLiquidGlass
+    ToggleMenuBar
     ToggleAppearance
     ToggleOptions
     CloseOverlays
@@ -609,6 +646,19 @@ pub enum Msg {
     SetICloudFilter { filter: ICloudFilter }
     AskEvictICloud { path: str, label: str }
 
+    // Clipboard
+    SetClipQuery { query: str }
+    SetClipFilter { filter: ClipFilter }
+    CopyClip { id: str }
+    LookClip { id: str }
+    SaveClip { id: str }
+    PinClip { id: str }
+    DropClip { id: str }
+    AskClearClips
+    ToggleClips
+    ShowClipImages
+    ClipTick
+
     // Confirmation & Toast
     ConfirmExecute
     CancelConfirm
@@ -621,6 +671,7 @@ pub fn other_pane(side: PaneSide) -> PaneSide {
     match side {
         .Left => .Right
         .Right => .Left
+        .Library => .Library
     }
 }
 
@@ -628,6 +679,7 @@ pub fn pane_prefix(side: PaneSide) -> str {
     match side {
         .Left => "lp"
         .Right => "rp"
+        .Library => "lib"
     }
 }
 
@@ -981,6 +1033,7 @@ pub fn is_app_bundle(name: str, is_dir: bool) -> bool {
 }
 
 pub fn bucket_id_of(e: FileEntry) -> str {
+    if !e.group.is_empty() { return e.group.clone() }
     if e.is_dir {
         if is_app_bundle(e.name, true) {
             return "app"

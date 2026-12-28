@@ -1,6 +1,11 @@
 .DS_Store
+/blood-finder
+/blood-finder-dev
+/blood-finder-monitor
 /velo
 /velo-dev
+/velo-monitor
 *.app/
 # Working captures: they may show personal files. Public ones live in docs/images.
 /screenshots/
+/salidas/

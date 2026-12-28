@@ -348,8 +348,13 @@ pub fn sort_entries(mut entries: Vec<FileEntry>, by: SortBy, desc: bool) {
                     if la < lb { Ordering.Greater } else if la > lb { Ordering.Less } else { Ordering.Equal }
                 }
             }
+            .Date => if a.stamp < b.stamp { Ordering.Less } else if a.stamp > b.stamp { Ordering.Greater } else { Ordering.Equal }
             .Kind => {
-                if a.is_dir != b.is_dir {
+                if a.group < b.group {
+                    Ordering.Less
+                } else if a.group > b.group {
+                    Ordering.Greater
+                } else if a.is_dir != b.is_dir {
                     if a.is_dir { Ordering.Less } else { Ordering.Greater }
                 } else if a.ext < b.ext {
                     Ordering.Less
@@ -684,6 +689,12 @@ fn job_script(kind: JobKind) -> str {
         .Forget => "/usr/bin/tccutil reset All \"$1\""
         .CopyFiles => SH_COPYFILES
         .PasteFiles => SH_PASTEFILES
+        .ScanPdfs => SH_PDFS
+        .ScanShots => SH_SHOTS
+        .Thumbs => SH_THUMBS
+        .ScanClips => SH_CLIPS
+        .ClipCopy => SH_CLIPCOPY
+        .ClipSave => SH_CLIPSAVE
     }
 }
 
@@ -705,6 +716,33 @@ pub fn open_terminal(dir: str) -> bool needs { std.sys.Process } {
     return run_cmd_ok("/usr/bin/open", ["-a", "Terminal", dir.clone()], 4u64)
 }
 
+/// Starts or stops the native macOS menu bar monitor (`BloodFinderMonitor`), which stays alive
+/// in the background (via launchd LaunchAgent when installed, never opening Terminal)
+/// even after Blood Finder's main window is closed.
+pub fn sync_menubar(enabled: bool) needs { std.sys.Process } {
+    let script = r#"
+en="$1"
+parent_bin=$(/bin/ps -p "$PPID" -o comm= 2>/dev/null | /usr/bin/sed 's/^[[:space:]]*//')
+parent_dir=$(/bin/dirname "$parent_bin" 2>/dev/null)
+bin=""
+for c in "$parent_dir/BloodFinderMonitor" "/Applications/Blood Finder.app/Contents/MacOS/BloodFinderMonitor" "./Blood Finder.app/Contents/MacOS/BloodFinderMonitor" "./blood-finder-monitor"; do
+  if [ -x "$c" ]; then bin="$c"; break; fi
+done
+[ -n "$bin" ] || exit 0
+if [ "$en" = "1" ]; then
+  plist="$HOME/Library/LaunchAgents/dev.blood.finder.monitor.plist"
+  if [ -f "$plist" ]; then
+    /bin/launchctl bootstrap "gui/$(/usr/bin/id -u)" "$plist" >/dev/null 2>&1 || /bin/launchctl kickstart -k "gui/$(/usr/bin/id -u)/dev.blood.finder.monitor" >/dev/null 2>&1 || /usr/bin/nohup "$bin" >/dev/null 2>&1 </dev/null &
+  else
+    /usr/bin/nohup "$bin" >/dev/null 2>&1 </dev/null &
+  fi
+else
+  "$bin" --quit >/dev/null 2>&1 </dev/null
+fi
+"#
+    let _ = run_cmd_ok("/bin/sh", ["-c", script, "_", if enabled { "1" } else { "0" }], 3u64)
+}
+
 /// Bytes written so far to an unfinished file.
 pub fn size_now(path: str) -> u64 needs { std.sys.Fs } {
     let st = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return 0u64 }
@@ -713,6 +751,16 @@ pub fn size_now(path: str) -> u64 needs { std.sys.Fs } {
 
 pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     return std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+}
+
+/// When something was last written, added or removed inside `dir`; 0 when it does not exist.
+pub fn folder_time(dir: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => return 0i64 }
+    return st.modified.ns
+}
+
+pub fn drop_file(path: str) needs { std.sys.Fs } {
+    if path_exists(path) { std.sys.Fs.remove_tree(path) catch { std.sys.IoError { .. } => {} } }
 }
 
 /// Removes the hidden leftovers of a cancelled archive job, and nothing else.

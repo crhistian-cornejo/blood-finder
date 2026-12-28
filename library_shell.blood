@@ -1,0 +1,149 @@
+namespace velo
+
+// Shell work of the library: finding PDFs and captures with Spotlight, small previews and the clipboard.
+
+/// home. "group size time pages path" lines, newest first, then "end". Spotlight already knows the text
+/// of each PDF, so nothing is opened: words inside, name, folder, length and shape add points to each
+/// group and the highest wins.
+pub const SH_PDFS: str = r#"h="$1"; B='kMDItemContentType == "com.adobe.pdf"'
+t=$(/usr/bin/mktemp -d -t blood-finder) || exit 0
+own() { LC_ALL=C /usr/bin/awk -v h="$h" '{ r = substr($0, length(h) + 1) } r ~ /^\/Library\// && r !~ /^\/Library\/(Mobile Documents|CloudStorage)\// { next } r ~ /\/(\.[^\/]*|node_modules|[^\/]*\.(app|xcassets|framework|bundle|photoslibrary))\// { next } { print }'; }
+has() { /usr/bin/mdfind -onlyin "$h" "$B && (kMDItemTextContent == \"$3\"cdw || kMDItemTitle == \"$3\"cdw)" 2>/dev/null | /usr/bin/awk -v g="$1" -v w="$2" '{ print "T\t" g "\t" w "\t" $0 }' >"$t/$4"; }
+/usr/bin/mdfind -onlyin "$h" "$B" 2>/dev/null | own >"$t/all"
+n=0
+while IFS='|' read -r g w q; do n=$((n+1)); has "$g" "$w" "$q" "q$n" & done <<'Q'
+papers|3|doi.org
+papers|2|abstract
+papers|2|et al
+papers|2|arxiv
+papers|1|references
+papers|1|journal
+papers|2|palabras clave
+papers|1|bibliografía
+papers|1|metodología
+books|3|isbn
+invoices|3|invoice
+invoices|3|factura
+invoices|2|subtotal
+invoices|2|igv
+invoices|2|iva
+legal|3|cláusula
+legal|2|arrendador
+legal|2|hereby
+legal|2|contrato
+health|2|paciente
+health|2|diagnóstico
+health|2|descanso médico
+work|1|presupuesto
+work|1|conclusiones
+study|2|sílabo
+study|2|homework
+cv|3|curriculum vitae
+cv|2|experiencia laboral
+cv|2|work experience
+Q
+/usr/bin/mdfind -onlyin "$h" -attr kMDItemNumberOfPages -attr kMDItemPageWidth -attr kMDItemPageHeight "$B" 2>/dev/null | /usr/bin/awk '{ i = match($0, /   kMDItemNumberOfPages = /); if (!i) next; p = substr($0, 1, i - 1); r = substr($0, i); gsub(/[^0-9. ]/, "", r); split(r, a, " "); print "P\t" a[1] "\t" a[2] "\t" a[3] "\t" p }' >"$t/pages" &
+/usr/bin/tr '\n' '\0' <"$t/all" | /usr/bin/xargs -0 /usr/bin/stat -f 'F%t%HT%t%z%t%m%t%N' >"$t/stat" 2>/dev/null &
+wait
+/bin/cat "$t"/q* "$t/pages" "$t/stat" | LC_ALL=C /usr/bin/awk -F '\t' -v h="$h" '
+function fold(s) {
+  gsub(/\314[\200-\277]/, "", s)
+  gsub(/\303[\241\201]/, "a", s); gsub(/\303[\251\211]/, "e", s); gsub(/\303[\255\215]/, "i", s)
+  gsub(/\303[\263\223]/, "o", s); gsub(/\303[\272\232\274\234]/, "u", s); gsub(/\303[\261\221]/, "n", s)
+  s = tolower(s); gsub(/[^a-z0-9\/]+/, " ", s); return " " s " "
+}
+function add(g, w) { sc[g] += w }
+$1 == "T" { hit[$4] = hit[$4] $2 " " $3 " "; next }
+$1 == "P" { pg[$5] = $2; wide[$5] = ($4 > 0 && $3 / $4 >= 1.25); next }
+$1 == "F" && $2 == "Regular File" {
+  p = $5; if (seen[p]++) next
+  split("", sc); k = split(hit[p], a, " ")
+  for (i = 1; i < k; i += 2) add(a[i], a[i + 1])
+  b = p; sub(/.*\//, "", b); raw = tolower(b); f = fold(b)
+  d = substr(p, length(h) + 1); sub(/\/[^\/]*$/, "", d); d = fold(d)
+  n = pg[p] + 0
+  if (f ~ / (dni|cul|pasaporte|passport|licencia|partida|acta de nac[a-z]*|nacido|certificado|certificate|constancia|antecedentes|carnet|visa|ruc) /) add("personal", 6)
+  if (f ~ / (cv|curriculum|curriculo|resume|hoja de vida|cover letter|carta de presentacion) /) add("cv", 9)
+  if (f ~ / (medico|medica|receta|laboratorio|clinica|hospital|vacuna[a-z]*|ecografia|analisis de sangre|historia clinica|descanso) /) add("health", 7)
+  if (f ~ / (factura[a-z]*|boleta[a-z]*|recibo[a-z]*|invoice[a-z]*|receipt[a-z]*|comprobante|voucher|proforma|cotizacion|ticket|extracto|estado de cuenta) /) add("invoices", 7)
+  if (f ~ / (contrato[a-z]*|clausula[a-z]*|convenio|acuerdo|agreement|contract|poder notarial|nda|terminos|demanda) /) add("legal", 7)
+  if (f ~ / (manual[a-z]*|guia[a-z]*|guide|handbook|tutorial|instructivo|instrucciones|datasheet|ficha) /) add("manuals", 7)
+  if (f ~ / (slides|presentacion[a-z]*|diapositivas|deck|pitch|keynote) /) add("slides", 7)
+  if (f ~ / (tarea|practica|examen|silabo|syllabus|apuntes|clase|semana|ejercicios?|curso|tesis|homework|lecture|lab) /) add("study", 5)
+  if (f ~ / (informe|reporte|report|propuesta|proposal|notas|memoria|mediciones|plan|presupuesto|resumen|identidad|brand) /) add("work", 5)
+  if (f ~ / (libro|book|ebook|novela|manga|comic|edicion|edition) /) add("books", 6)
+  if (f ~ / (paper|articulo|preprint|arxiv|journal) / || raw ~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9][0-9][0-9][0-9]/ || raw ~ /(et al| \((19|20)[0-9][0-9]\) )/) add("papers", 6)
+  if (d ~ /(research|papers?|articulos|investigacion|bibliografia|zotero|mendeley|references)( |\/|$)/) add("papers", 5)
+  if (d ~ /(facturas|recibos|invoices|boletas)( |\/|$)/) add("invoices", 5)
+  if (d ~ /(contratos|legal)( |\/|$)/) add("legal", 5)
+  if (d ~ /(libros|books|ebooks|calibre)( |\/|$)/) add("books", 5)
+  if (n >= 160) add("books", 3)
+  if (wide[p] && n >= 4) add("slides", 3)
+  g = "other"; top = 1
+  m = split("personal cv health invoices legal papers manuals slides study work books", o, " ")
+  for (i = 1; i <= m; i++) if (sc[o[i]] > top) { top = sc[o[i]]; g = o[i] }
+  printf "%s\t%s\t%s\t%d\t%s\n", g, $3, $4, n, p
+}' | /usr/bin/sort -t '	' -k3,3nr
+/bin/rm -rf "$t"
+echo end"#
+
+/// home. The same lines for screen captures and recordings; the group is "today", "week" or a month.
+pub const SH_SHOTS: str = r#"h="$1"
+N='kMDItemFSName == "Captura de*"cd || kMDItemFSName == "Screenshot*"cd || kMDItemFSName == "Screen Shot*"cd || kMDItemFSName == "Screen Recording*"cd || kMDItemFSName == "Grabación de pantalla*"cd || kMDItemFSName == "CleanShot*"cd'
+d0=$(/bin/date -v0H -v0M -v0S +%s); d7=$(/bin/date -v-6d -v0H -v0M -v0S +%s)
+/usr/bin/mdfind -onlyin "$h" "(kMDItemIsScreenCapture == 1 || $N) && (kMDItemContentTypeTree == \"public.image\" || kMDItemContentTypeTree == \"public.movie\")" 2>/dev/null |
+LC_ALL=C /usr/bin/awk -v h="$h" '{ r = substr($0, length(h) + 1) } r ~ /^\/Library\// && r !~ /^\/Library\/(Mobile Documents|CloudStorage)\// { next } r ~ /\/(\.[^\/]*|node_modules|[^\/]*\.(app|xcassets|framework|bundle|photoslibrary))\// { next } { print }' |
+/usr/bin/tr '\n' '\0' | /usr/bin/xargs -0 /usr/bin/stat -f '%HT%t%z%t%B%t%SB%t%N' -t '%Y-%m' 2>/dev/null |
+/usr/bin/awk -F '\t' -v a="$d0" -v b="$d7" '$1 == "Regular File" { g = $3 >= a ? "today" : $3 >= b ? "week" : $4; printf "%s\t%s\t%s\t0\t%s\n", g, $2, $3, $5 }' | /usr/bin/sort -t '	' -k3,3nr
+echo end"#
+
+/// cache folder, paths... "path<tab>picture" lines, with an empty picture when there is none.
+/// Files that live only in iCloud are left alone: reading them would download them.
+pub const SH_THUMBS: str = r#"export LC_ALL=en_US.UTF-8
+c="$1"; shift; /bin/mkdir -p "$c" || exit 0
+one() {
+  k=$(/sbin/md5 -qs "$1 $(/usr/bin/stat -f '%m %z' "$1")"); o="$c/$k.png"
+  if [ ! -s "$o" ]; then
+    case "$(/usr/bin/stat -f %Sf "$1")" in *dataless*) printf '%s\t\n' "$1"; return;; esac
+    w="$c/$k.part"; /bin/mkdir -p "$w"
+    case "$(printf %s "$1" | /usr/bin/tr 'A-Z' 'a-z')" in
+      *.mov|*.mp4|*.m4v) /usr/bin/qlmanage -t -s 360 -o "$w" "$1" >/dev/null 2>&1; for f in "$w"/*.png; do [ -s "$f" ] && /bin/mv "$f" "$o"; done;;
+      *) /usr/bin/sips -s format png -Z 360 "$1" --out "$w/a.png" >/dev/null 2>&1; [ -s "$w/a.png" ] && /bin/mv "$w/a.png" "$o";;
+    esac
+    /bin/rm -rf "$w"
+  fi
+  [ -s "$o" ] || o=
+  printf '%s\t%s\n' "$1" "$o"
+}
+i=0
+for p in "$@"; do one "$p" & i=$((i+1)); [ $((i % 6)) = 0 ] && wait; done
+wait"#
+
+/// clipboard folder. The start of today and of yesterday, what is pinned, then every description.
+pub const SH_CLIPS: str = r#"cd "$1" 2>/dev/null || { echo end; exit; }
+printf 'today\t%s000\n' "$(/bin/date -v0H -v0M -v0S +%s)"
+printf 'yesterday\t%s000\n' "$(/bin/date -v-1d -v0H -v0M -v0S +%s)"
+[ -e denied ] && echo denied
+for p in *.pin; do [ -e "$p" ] && printf 'pin\t%s\n' "${p%.pin}"; done
+/usr/bin/find . -maxdepth 1 -name '*.meta' -exec /bin/cat {} + | /usr/bin/sort -t '	' -k3,3nr
+echo end"#
+
+/// kind, payload. Puts an entry back on the system clipboard exactly as it was.
+pub const SH_CLIPCOPY: str = r#"/usr/bin/osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(a) {
+  var p = $.NSPasteboard.generalPasteboard, d = $.NSData.dataWithContentsOfFile(a[1]);
+  if (d.isNil()) return "fail";
+  if (a[0] == "image") { p.clearContents; return p.setDataForType(d, "public.png") ? "ok" : "fail"; }
+  var t = $.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding);
+  if (a[0] == "files") {
+    var u = $.NSMutableArray.alloc.init, m = $.NSFileManager.defaultManager;
+    ObjC.unwrap(t).split("\n").forEach(function (x) { if (m.fileExistsAtPath(x)) u.addObject($.NSURL.fileURLWithPath(x)); });
+    if (u.count == 0) return "gone";
+    p.clearContents; return p.writeObjects(u) ? "ok" : "fail";
+  }
+  p.clearContents; return p.setStringForType(t, "public.utf8-plain-text") ? "ok" : "fail";
+}' "$1" "$2""#
+
+/// payload, folder, name. Saves a picture of the clipboard as a normal file, never over another one.
+pub const SH_CLIPSAVE: str = r#"t="$2/$3.png"; k=2
+while [ -e "$t" ]; do t="$2/$3 $k.png"; k=$((k+1)); done
+if /bin/cp "$1" "$t" && /bin/chmod 644 "$t"; then printf 'ok\t%s\n' "$t"; else echo fail; fi"#

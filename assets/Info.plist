@@ -7,7 +7,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>Blood Finder</string>
 	<key>CFBundleExecutable</key>
-	<string>Velo</string>
+	<string>BloodFinder</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>

@@ -23,6 +23,11 @@ they leave behind, all in one window. Blood Finder is a single native binary of 
 
 - **Files.** Grid and list views, tabs, two panes side by side, folder sizes measured in the
   background, multiple selection, Quick Look with the space bar, and undo for the Trash.
+- **PDF library.** Every PDF in your home folder in one place, sorted by itself into papers, books,
+  manuals, invoices, contracts, CVs and more. It uses the text Spotlight has already indexed.
+- **Screen captures.** All of them with previews, grouped by date.
+- **Clipboard history.** The last 200 texts, links, images and files you copied: search, pin, copy
+  again. It stays on this Mac, skips what password managers mark as private, and has an off switch.
 - **Right-click menu.** Copy a path as text, name, Terminal argument or `file://` link,
   duplicate, rename, compress and more. Submenus open on hover.
 - **Archives.** Create ZIP, 7Z, TAR.GZ and TAR.XZ. Open those plus RAR, ISO, CAB, GZ and BZ2.
@@ -31,6 +36,7 @@ they leave behind, all in one window. Blood Finder is a single native binary of 
 - **Cleaner.** Empties app caches, logs, Xcode DerivedData, `~/.cache` and the Trash, and lists
   large downloads.
 - **iCloud Drive.** Shows what is stored on this Mac and removes local copies to free space.
+- **Menu bar monitor.** Native macOS status bar icon with compact Bayer-dithered CPU, RAM and GPU graphs, per-app usage, one-click app quit, RAM optimization and junk cleaning even with the main window closed.
 - **Six themes and moving ASCII art.** Waves, lava, rain or a donut behind your files. The
   animation stops when you switch to another app.
 
@@ -96,6 +102,7 @@ Large downloads go to the Trash.
 | New folder, new tab | `⇧⌘N`, `⌘T` |
 | Two panes | `⌘\` |
 | Move to Trash, undo | `⌘⌫`, `⌘Z` |
+| PDFs, captures, clipboard | `⌘5`, `⌘6`, `⌘7` |
 | All shortcuts | `⌘/` |
 
 ## How it works
@@ -115,25 +122,29 @@ if path.starts_with("${s.home_dir}/Library/") { return deep >= home_deep + 3u64 
 | [actions.blood](actions.blood) | File operations, archives, the uninstaller and preferences |
 | [scanner.blood](scanner.blood), [shell.blood](shell.blood) | Reading the disk and the scripts behind each job |
 | [views.blood](views.blood), [extras.blood](extras.blood) | Screens, menus and sheets |
+| [library.blood](library.blood), [clipboard.blood](clipboard.blood) | PDFs, captures and the clipboard history |
+| [library_shell.blood](library_shell.blood) | How PDFs are classified, previews, and clipboard scripts |
 | [theme.blood](theme.blood), [widgets.blood](widgets.blood) | Sizes, colors, type and shared controls |
 | [ascii.blood](ascii.blood) | The moving backgrounds |
+| [menubar/](menubar/) | Native macOS menu bar monitor (CPU, RAM, GPU dither graphs, quick actions) and the clipboard recorder |
 
 ## Development
 
 ```sh
 blood check
 blood test
-blood build --dev -o velo-dev
+blood build --dev -o blood-finder-dev
 ```
 
 The app can draw itself without opening a window, which makes visual changes easy to review:
 
 ```sh
-./velo-dev --theme obsidiana --size 1120x720 --shot explorer.png
+./blood-finder-dev --theme obsidiana --size 1120x720 --shot explorer.png
 ```
 
 ## Known limits
 
 - Creating RAR files needs the `rar` tool from RARLAB. Opening them does not.
+- PDFs that Spotlight has not indexed do not appear, and scanned ones are classified by name only.
 - Password-protected archives cannot be opened.
 - Copies and moves cannot be cancelled once they start. Archive jobs can.

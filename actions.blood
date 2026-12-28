@@ -20,6 +20,7 @@ pub fn many_label(items: Vec<FileEntry>) -> str {
 /// Entries in the order they are drawn, so ranges and arrows match what is on screen.
 pub fn display_order(t: FolderTab) -> Vec<u64> {
     let idxs = visible_entries(t)
+    if t.id >= 900_001u64 && t.id <= 900_002u64 { return library_order(t, idxs) }
     if !(t.view_mode is .Grid) { return idxs }
     let (dirs, apps, files) = split_stage(t, idxs)
     let out: Vec<u64> = []
@@ -70,11 +71,14 @@ fn extend_mark(mut t: FolderTab, path: str) {
     if t.selected_path.is_empty() { t.selected_path = path.clone() }
 }
 
+fn settle_marks(mut t: FolderTab) {
+    if t.marked.len() > 0u64 && !t.marked.contains(t.selected_path) { t.marked = [] }
+}
+
 /// A group selection lives only while its main entry is still the selected one.
 fn sync_marks(mut s: AppState) {
-    on_all_tabs(mut s) { mut t =>
-        if t.marked.len() > 0u64 && !t.marked.contains(t.selected_path) { t.marked = [] }
-    }
+    on_all_tabs(mut s) { mut t => settle_marks(mut t) }
+    on_tab(mut s, .Library) { mut t => settle_marks(mut t) }
 }
 
 /// Reloads every tab that shows `dir` and leaves `select` chosen there.
@@ -320,6 +324,18 @@ fn cancel_one(mut s: AppState, id: u64) needs { std.sys.Fs, std.sys.Process } {
 // TRASH AND UNDO
 // ============================================================================
 
+fn forget_paths(mut t: FolderTab, gone: Vec<str>) {
+    let kept: Vec<FileEntry> = []
+    for e in t.entries {
+        if !gone.contains(e.path) { kept.push(e.clone()) }
+    }
+    t.entries = move kept
+    if gone.contains(t.selected_path) {
+        t.selected_path = ""
+        t.marked = []
+    }
+}
+
 fn finish_trash(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Process } {
     let gone: Vec<str> = []
     let back: Vec<(str, str)> = []
@@ -331,16 +347,11 @@ fn finish_trash(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.
         }
     }
     s.leaving = []
-    on_all_tabs(mut s) { mut t =>
-        let kept: Vec<FileEntry> = []
-        for e in t.entries {
-            if !gone.contains(e.path) { kept.push(e.clone()) }
-        }
-        t.entries = move kept
-        if gone.contains(t.selected_path) {
-            t.selected_path = ""
-            t.marked = []
-        }
+    on_all_tabs(mut s) { mut t => forget_paths(mut t, gone) }
+    let i: u64 = 0u64
+    while i < s.library.tabs.len() {
+        forget_paths(mut s.library.tabs[i], gone)
+        i += 1u64
     }
     s.disk = scan_disk_stats()
     if gone.len() < j.args.len() {
@@ -365,13 +376,15 @@ fn undo_trash(mut s: AppState) needs { std.sys.Process } {
     let _ = start_job_with(mut s, .Restore, first, args, "", 0u64, 20_000u64, "")
 }
 
-fn finish_restore(mut s: AppState, j: Job, text: str) needs { std.sys.Fs } {
+fn finish_restore(mut s: AppState, j: Job, text: str) needs { std.sys.Fs, std.sys.Process } {
     let bad = text.trim().is_empty()
     for ln in text.lines() {
         let c = ln.split("\t")
         if c.len() >= 2u64 && c[0u64] == "ok" { refresh_dir(mut s, parent_dir(c[1u64]), c[1u64]) } else { bad = true }
     }
     toast(mut s, if bad { "macOS no dejó recuperarlo: sigue en la Papelera" } else { "Recuperado" }, bad)
+    if s.library.tabs[LIB_PDFS].dir_sizes_loaded { start_library(mut s, LIB_PDFS) }
+    if s.library.tabs[LIB_SHOTS].dir_sizes_loaded { start_library(mut s, LIB_SHOTS) }
     let _ = j
 }
 
@@ -381,7 +394,7 @@ fn finish_restore(mut s: AppState, j: Job, text: str) needs { std.sys.Fs } {
 
 /// Reads the facts of the selected entry, one at a time however fast the selection moves.
 fn sync_details(mut s: AppState) needs { std.sys.Process } {
-    if !(s.tab is .Folders) || (!s.show_inspector && !s.info_open) { return }
+    if !(s.tab is .Folders || in_library(s)) || (!s.show_inspector && !s.info_open) { return }
     let items = picked_here(s)
     if items.len() != 1u64 {
         if s.info_open && items.len() == 0u64 { s.info_open = false }
@@ -698,7 +711,7 @@ fn prefs_file(s: AppState) -> str {
 fn yes_no(on: bool) -> str { if on { "1" } else { "0" } }
 
 fn prefs_text(s: AppState) -> str {
-    return "theme=${if s.theme_auto { "auto" } else { theme_label(s.theme) }}\nglass=${yes_no(s.liquid_glass)}\nart=${art_name(s.art)}\ntips=${yes_no(s.tips_on)}\ninspector=${yes_no(s.show_inspector)}\nwelcomed=${yes_no(!s.welcome_open || s.welcome_at + 1u64 == CARDS)}\n"
+    return "theme=${if s.theme_auto { "auto" } else { theme_label(s.theme) }}\nglass=${yes_no(s.liquid_glass)}\nmenubar=${yes_no(s.menubar)}\nclips=${yes_no(s.clips_on)}\nart=${art_name(s.art)}\ntips=${yes_no(s.tips_on)}\ninspector=${yes_no(s.show_inspector)}\nwelcomed=${yes_no(!s.welcome_open || s.welcome_at + 1u64 == CARDS)}\n"
 }
 
 fn save_prefs(mut s: AppState) needs { std.sys.Fs } {
@@ -726,6 +739,8 @@ fn load_prefs(mut s: AppState) needs { std.sys.Fs } {
             }
         }
         if k == "glass" { s.liquid_glass = val == "1" }
+        if k == "menubar" { s.menubar = val == "1" }
+        if k == "clips" { s.clips_on = val == "1" }
         if k == "tips" { s.tips_on = val == "1" }
         if k == "inspector" { s.show_inspector = val == "1" }
         if k == "art" {

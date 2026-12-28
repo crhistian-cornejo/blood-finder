@@ -1,0 +1,457 @@
+namespace velo
+
+// The library: every PDF of the Mac grouped by what it is, and every screen capture grouped by date.
+// Both are listings without a folder. They live in a third pane, `PaneSide.Library`, so selection,
+// menus, Quick Look and the Trash work on them exactly as they do on a folder.
+
+pub const LIB_PDFS: u64 = 0u64
+pub const LIB_SHOTS: u64 = 1u64
+// The overview of PDFs ends with the latest ones.
+const RECENT: u64 = 12u64
+// Previews asked for at once, and kept on the graphics card in total.
+const THUMB_BATCH: u64 = 18u64
+const THUMB_MAX: u64 = 260u64
+
+/// A small picture of a file, already on the graphics card. Without `image` the file has none.
+pub struct Thumb {
+    path: str
+    image: ui.ImageId
+    w: f32
+    h: f32
+}
+
+pub struct LibGroup {
+    id: str
+    label: str
+    symbol: str
+    tone: FolderTone
+    bytes: u64
+    newest: u64
+    idxs: Vec<u64>
+}
+
+pub fn in_library(s: AppState) -> bool {
+    return s.tab is .Pdfs || s.tab is .Shots
+}
+
+/// Two panes exist only among folders.
+pub fn split_on(s: AppState) -> bool {
+    return s.split_enabled && (s.tab is .Folders)
+}
+
+pub fn library_tabs() -> Vec<FolderTab> {
+    return [
+        FolderTab { id: 900_001u64, sort_by: .Date, group_by_kind: true },
+        FolderTab { id: 900_002u64, sort_by: .Date, group_by_kind: true },
+    ]
+}
+
+pub fn library_title(t: FolderTab) -> str {
+    return if t.id == 900_002u64 { "Capturas" } else { "PDFs" }
+}
+
+fn is_shots(t: FolderTab) -> bool {
+    return t.id == 900_002u64
+}
+
+// ============================================================================
+// GROUPS
+// ============================================================================
+
+fn month_name(id: str) -> str {
+    let names: Vec<str> = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
+    if id.len() != 7u64 { return id.clone() }
+    let m = parse_u64_safe(id[5u64..7u64].clone())
+    if m == 0u64 || m > 12u64 { return id.clone() }
+    return "${names[m - 1u64]} ${id[0u64..4u64]}"
+}
+
+pub fn group_meta(id: str) -> (str, str, FolderTone) {
+    return match id {
+        "papers" => ("Papers", "graduationcap.fill", .Indigo)
+        "books" => ("Libros", "book.fill", .Amber)
+        "manuals" => ("Manuales", "wrench.and.screwdriver.fill", .Teal)
+        "invoices" => ("Facturas", "creditcard.fill", .Sage)
+        "legal" => ("Contratos", "signature", .Slate)
+        "personal" => ("Personales", "person.text.rectangle.fill", .Rose)
+        "health" => ("Salud", "cross.case.fill", .Rose)
+        "cv" => ("CV y empleo", "briefcase.fill", .Sky)
+        "slides" => ("Presentaciones", "play.rectangle.fill", .Plum)
+        "study" => ("Estudios", "pencil", .Teal)
+        "work" => ("Informes", "chart.bar.fill", .Sky)
+        "today" => ("Hoy", "", .Sage)
+        "week" => ("Últimos 7 días", "", .Sage)
+        "other" => ("Sin clasificar", "doc.fill", .Slate)
+        _ => (month_name(id), "", .Sage)
+    }
+}
+
+/// Groups in the order they are drawn: dates from new to old, kinds from many to few.
+pub fn library_groups(t: FolderTab, idxs: Vec<u64>) -> Vec<LibGroup> {
+    let out: Vec<LibGroup> = []
+    for i in idxs {
+        let e = t.entries[i]
+        let at = out.len()
+        let k: u64 = 0u64
+        while k < out.len() {
+            if out[k].id == e.group { at = k }
+            k += 1u64
+        }
+        if at == out.len() {
+            let (label, symbol, tone) = group_meta(e.group)
+            out.push(LibGroup { id: e.group.clone(), label: label, symbol: symbol, tone: tone, bytes: 0u64, newest: 0u64, idxs: [] })
+        }
+        out[at].bytes += e.size_bytes
+        if e.stamp > out[at].newest { out[at].newest = e.stamp }
+        out[at].idxs.push(i)
+    }
+    let dates = is_shots(t)
+    out.sort_by { a, b =>
+        let ka = if dates { a.newest } else if a.id == "other" { 0u64 } else { a.idxs.len() }
+        let kb = if dates { b.newest } else if b.id == "other" { 0u64 } else { b.idxs.len() }
+        if ka > kb { Ordering.Less } else if ka < kb { Ordering.Greater } else if a.newest > b.newest { Ordering.Less } else { Ordering.Greater }
+    }
+    return out
+}
+
+/// True on the first screen of PDFs: group folders, then the latest ones.
+fn at_overview(t: FolderTab) -> bool {
+    return !is_shots(t) && !t.kind_lens_on && t.search_query.is_empty() && (t.view_mode is .Grid)
+}
+
+fn library_recent(t: FolderTab, idxs: Vec<u64>) -> Vec<u64> {
+    let all = idxs.clone()
+    all.sort_by { a, b =>
+        if t.entries[a].stamp > t.entries[b].stamp { Ordering.Less } else if t.entries[a].stamp < t.entries[b].stamp { Ordering.Greater } else { Ordering.Equal }
+    }
+    return if all.len() > RECENT { all.slice(0u64, RECENT) } else { all }
+}
+
+/// The tab reduced to the group that is open, for the details panel.
+fn open_part(t: FolderTab) -> FolderTab {
+    let part = t.clone()
+    if t.kind_lens_on {
+        part.entries = []
+        for e in t.entries { if e.group == t.kind_lens_id { part.entries.push(e.clone()) } }
+    }
+    return part
+}
+
+/// Same order as on screen, for the arrows, ranges and previews.
+pub fn library_order(t: FolderTab, idxs: Vec<u64>) -> Vec<u64> {
+    if !(t.view_mode is .Grid) { return idxs.clone() }
+    if at_overview(t) { return library_recent(t, idxs) }
+    if !is_shots(t) { return idxs.clone() }
+    let out: Vec<u64> = []
+    for g in library_groups(t, idxs) {
+        for i in g.idxs { out.push(i) }
+    }
+    return out
+}
+
+// ============================================================================
+// READING IT
+// ============================================================================
+
+fn start_library(mut s: AppState, at: u64) needs { std.sys.Process } {
+    if at >= s.library.tabs.len() || s.library.tabs[at].measuring { return }
+    let home = s.home_dir.clone()
+    let kind: JobKind = if at == LIB_SHOTS { .ScanShots } else { .ScanPdfs }
+    s.library.tabs[at].measuring = start_job(mut s, kind, home, "", 0u64, 30_000u64)
+    if !s.library.tabs[at].measuring { toast(mut s, "No se pudo buscar en este Mac", true) }
+}
+
+/// Reads "group size time pages path" lines.
+pub fn parse_library(text: str) -> Vec<FileEntry> {
+    let out: Vec<FileEntry> = []
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() != 5u64 || !c[4u64].starts_with("/") { continue }
+        let name = base_name(c[4u64])
+        let (cat, ext) = classify_entry(name, false)
+        out.push(FileEntry {
+            name: name
+            path: c[4u64].clone()
+            is_dir: false
+            is_hidden: false
+            size_bytes: parse_u64_safe(c[1u64])
+            child_count: 0u64
+            category: cat
+            ext: ext
+            size_computed: true
+            group: c[0u64].clone()
+            stamp: parse_u64_safe(c[2u64])
+            pages: parse_u64_safe(c[3u64])
+        })
+    }
+    return out
+}
+
+fn finish_library(mut s: AppState, at: u64, text: str) {
+    s.library.tabs[at].measuring = false
+    if !text.trim().ends_with("end") {
+        toast(mut s, "La búsqueda tardó demasiado. Vuelve a intentarlo.", true)
+        return
+    }
+    let items = parse_library(text)
+    let t = s.library.tabs[at].clone()
+    sort_entries(mut items, t.sort_by, t.sort_desc)
+    s.library.tabs[at].entries = move items
+    s.library.tabs[at].dir_sizes_loaded = true
+    let still = false
+    for e in s.library.tabs[at].entries {
+        if e.path == t.selected_path { still = true }
+    }
+    if !still { s.library.tabs[at].selected_path = "" }
+}
+
+/// The library after a file was renamed or thrown away. Spotlight needs a while to notice.
+fn library_renamed(mut s: AppState, to: str) {
+    on_tab(mut s, .Library) { mut t =>
+        let i: u64 = 0u64
+        while i < t.entries.len() {
+            if t.entries[i].path == t.selected_path {
+                t.entries[i].path = to.clone()
+                t.entries[i].name = base_name(to)
+            }
+            i += 1u64
+        }
+        t.selected_path = to.clone()
+        t.marked = []
+    }
+}
+
+// ============================================================================
+// PREVIEWS
+// ============================================================================
+
+pub fn thumb_of(s: AppState, path: str) -> Option<Thumb> {
+    for t in s.thumbs {
+        if t.path == path { return if t.image.is_none() { .None } else { .Some(t.clone()) } }
+    }
+    return .None
+}
+
+fn thumb_known(s: AppState, path: str) -> bool {
+    for t in s.thumbs { if t.path == path { return true } }
+    for q in s.thumb_queue { if q.0 == path { return true } }
+    return false
+}
+
+/// Asks for the previews of what is on screen, a few at a time.
+fn sync_thumbs(mut s: AppState) needs { std.sys.Process } {
+    if s.thumbs.len() >= THUMB_MAX || s.thumb_queue.len() > 0u64 { return }
+    let look: Vec<str> = []
+    if in_library(s) {
+        let t = s.library.tabs[safe_tab_idx(s.library)]
+        if t.view_mode is .Grid {
+            for i in library_order(t, visible_entries(t)) { look.push(t.entries[i].path.clone()) }
+        } else if !t.selected_path.is_empty() {
+            look.push(t.selected_path.clone())
+        }
+    }
+    if s.tab is .Clipboard || s.tab is .Shots {
+        for c in s.clips { if c.kind is .Image { look.push(clip_payload(s, c)) } }
+    }
+    if look.len() == 0u64 { return }
+    for j in s.jobs { if j.kind is .Thumbs { return } }
+    let args: Vec<str> = ["${s.home_dir}/Library/Caches/Blood Finder/previews"]
+    for p in look {
+        if args.len() <= THUMB_BATCH && !thumb_known(s, p) { args.push(p.clone()) }
+    }
+    if args.len() > 1u64 { let _ = start_job_with(mut s, .Thumbs, args[1u64], args, "", 0u64, 30_000u64, "") }
+}
+
+fn finish_thumbs(mut s: AppState, j: Job, text: str) {
+    let got: Vec<str> = []
+    for ln in text.lines() {
+        let c = ln.split("\t")
+        if c.len() >= 2u64 {
+            got.push(c[0u64].clone())
+            s.thumb_queue.push((c[0u64].clone(), c[1u64].clone()))
+        }
+    }
+    // What did not answer is not asked again.
+    let i: u64 = 1u64
+    while i < j.args.len() {
+        if !got.contains(j.args[i]) { s.thumb_queue.push((j.args[i].clone(), "")) }
+        i += 1u64
+    }
+}
+
+/// Decodes up to `most` waiting previews and hands them to the window.
+fn load_thumbs(mut s: AppState, mut win: ui.Window, most: u64) needs { std.sys.Fs, ui.WindowHost } {
+    let left: Vec<(str, str)> = []
+    let done: u64 = 0u64
+    for q in s.thumb_queue {
+        if done >= most {
+            left.push(q.clone())
+            continue
+        }
+        done += 1u64
+        let one = Thumb { path: q.0.clone(), image: ui.ImageId.none(), w: 0.0, h: 0.0 }
+        if !q.1.is_empty() {
+            let raw = std.sys.Fs.read(q.1) catch { std.sys.IoError { .. } => [] }
+            let pic = try image.decode(raw, image.Caps.default())
+            if pic is .Ok(p) {
+                one.image = win.upload_image(p.pixels, p.w.to_u64(), p.h.to_u64())
+                one.w = p.w.to_f32()
+                one.h = p.h.to_f32()
+            }
+        }
+        s.thumbs.push(move one)
+    }
+    s.thumb_queue = move left
+}
+
+/// The preview of a file inside a box, on white like paper, or its icon while there is none.
+pub fn draw_preview(s: AppState, mut v: ui.View<Msg>, key: str, path: str, w: f32, h: f32, icon_pt: f32, th: ThemeSpec) {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { mut v =>
+        match thumb_of(s, path) {
+            .Some(t) => {
+                let k = if t.w / w > t.h / h { w / t.w } else { h / t.h }
+                let size = ui.Size { w: t.w * k, h: t.h * k }
+                let paper = v.style(ui.Style {
+                    bg: .Some(ui.Color.from_rgb(0xFFFFFFu32, 1.0))
+                    radius: 4.0
+                    shadow_blur: 6.0
+                    shadow_dy: 2.0
+                    shadow_alpha: if is_dark(th) { 0.40 } else { 0.18 }
+                    fade_enter: true
+                    clip_children: true
+                    transition: .Curve(motion.SETTLE.enter)
+                })
+                v.stack("paper", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: paper }) { mut v =>
+                    v.image("pic", size, t.image)
+                }
+            }
+            .None => native_icon(mut v, "i", path.clone(), icon_pt)
+        }
+    }
+}
+
+// ============================================================================
+// VIEW
+// ============================================================================
+
+fn draw_library_view(s: AppState, fr: Frame, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let t = s.library.tabs[safe_tab_idx(s.library)]
+    let sel: Option<FileEntry> = if s.leaving.contains(t.selected_path) { .None } else { selected_entry(t) }
+    v.col("library", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        draw_library_toolbar(s, fr, t, th, mut v)
+        v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.stack("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                draw_pane(s, fr, .Library, th, mut v)
+                if sel is .Some(e) && !fr.inspector {
+                    draw_selection_bar(s, .Library, e, pane_width(s, fr), th, mut v)
+                }
+            }
+            v.row("insp", ui.Box {
+                w: .Fixed { pt: if fr.inspector { INSPECTOR_W } else { 0.0 } }
+                h: .Fill
+                style: v.style(ui.Style { clip_children: true, transition: .Curve(motion.GLIDE.enter) })
+            }) { mut v =>
+                v.spring_size()
+                draw_inspector(s, .Library, open_part(t), sel, th, mut v)
+            }
+        }
+        draw_status(s, t, fr, th, mut v)
+    }
+}
+
+fn draw_library_toolbar(s: AppState, fr: Frame, t: FolderTab, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let wide = fr.stage_w >= 640.0
+    let search_open = wide || s.search_open || !t.search_query.is_empty()
+    let search_w: f32 = if !search_open { CONTROL_H } else if wide { 180.0 } else { 150.0 }
+    toolbar(fr, th, mut v) { mut v =>
+        if t.kind_lens_on {
+            icon_btn(mut v, "back", "chevron.left", "Todas las categorías", "⌘[", false, true, .Below, th, Msg.ClearKind { pane: .Library })
+        }
+        v.row("name", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, pad: insets(8.0, 0.0, 0.0, 0.0) }) { mut v =>
+            let title = if t.kind_lens_on { group_meta(t.kind_lens_id).0 } else { library_title(t) }
+            v.text("t", title, v.style(txt(f_title(), c_text(th))))
+            if t.measuring { ui.kit.spinner(mut v, "spin", ICON_BOX, c_text3(th)) }
+        }
+        draw_search(.Library, t, search_open, wide, search_w, th, mut v)
+        let modes: Vec<SegItem> = [
+            SegItem { label: "", symbol: "square.grid.2x2", tip: "Iconos" },
+            SegItem { label: "", symbol: "list.bullet", tip: "Lista" },
+        ]
+        segments(mut v, "mode", modes, if t.view_mode is .Grid { 0u64 } else { 1u64 }, 28.0, th, { i => Msg.SetViewMode { pane: .Library, mode: if i == 0u64 { .Grid } else { .List } } })
+        icon_btn(mut v, "new", "clock", "Más recientes primero", "", t.sort_by is .Date, true, .Below, th, Msg.ChooseSort { pane: .Library, by: .Date })
+        icon_btn(mut v, "again", "arrow.clockwise", "Buscar de nuevo", "⌘R", false, !t.measuring, .Below, th, Msg.RefreshDir)
+        if fr.stage_w - INSPECTOR_W >= 420.0 {
+            icon_btn(mut v, "insp", "sidebar.right", "Detalles", "⌘I", fr.inspector, true, .BelowEnd, th, Msg.SetInspector { open: !fr.inspector })
+        }
+    }
+}
+
+fn draw_library_grid(s: AppState, t: FolderTab, idxs: Vec<u64>, focused: bool, cols: u64, tw: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    if is_shots(t) {
+        for g in library_groups(t, idxs) {
+            draw_library_group(s, t, "g_${g.id}", g.label, g.idxs, focused, cols, tw, th, mut v)
+        }
+        return
+    }
+    if !at_overview(t) {
+        draw_library_group(s, t, "files", "", idxs, focused, cols, tw, th, mut v)
+        return
+    }
+    draw_group(mut v, "kinds", "Categorías", cols, th) { mut v =>
+        let i: u64 = 0u64
+        for g in library_groups(t, idxs) {
+            tile(mut v, "k_${g.id}", g.label, plural(g.idxs.len(), "PDF", "PDFs"), false, false, i, tw, th, Msg.OpenKind { pane: .Library, bucket: g.id.clone() }, { _ev => ui.Reply<Msg>.Pass }) { mut v, lift =>
+                draw_folder(mut v, "art", g.tone, g.symbol, g.idxs.len(), lift, 1.0, th)
+            }
+            i += 1u64
+        }
+    }
+    draw_library_group(s, t, "recent", "Recientes", library_recent(t, idxs), focused, cols, tw, th, mut v)
+}
+
+fn draw_library_group(s: AppState, t: FolderTab, key: str, label: str, idxs: Vec<u64>, focused: bool, cols: u64, tw: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    draw_group(mut v, key, label, cols, th) { mut v =>
+        let i: u64 = 0u64
+        for ix in idxs {
+            draw_entry_tile(s, .Library, t, t.entries[ix], i, focused, tw, th, mut v)
+            i += 1u64
+        }
+    }
+}
+
+/// Captures sent straight to the clipboard never become files; this row leads to them.
+fn draw_shot_clips(s: AppState, cols: u64, tw: f32, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let shown: Vec<Clip> = []
+    for c in s.clips {
+        if (c.kind is .Image) && shown.len() < cols { shown.push(c.clone()) }
+    }
+    if shown.len() == 0u64 { return }
+    draw_group(mut v, "clips", "Imágenes copiadas", cols, th) { mut v =>
+        let i: u64 = 0u64
+        for c in shown {
+            tile(mut v, "c_${c.id}", clip_when(s, c), "${c.w} × ${c.h}", false, false, i, tw, th, Msg.ShowClipImages, { _ev => ui.Reply<Msg>.Pass }) { mut v, _lift =>
+                draw_preview(s, mut v, "p", clip_payload(s, c), 100.0, 78.0, NATIVE_L, th)
+            }
+            i += 1u64
+        }
+    }
+}
+
+fn draw_library_empty(s: AppState, t: FolderTab, th: ThemeSpec, mut v: ui.View<Msg>) {
+    let searching = !t.search_query.is_empty()
+    v.col("empty", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, pad: insets(16.0, 72.0, 16.0, 40.0), style: v.style(st_arrive()) }) { mut v =>
+        draw_folder(mut v, "art", if is_shots(t) { .Sage } else { .Rose }, if searching { "magnifyingglass" } else if is_shots(t) { "camera.viewfinder" } else { "doc.richtext.fill" }, 0u64, 0.0, 1.0, th)
+        let title = if t.measuring || !t.dir_sizes_loaded {
+            "Buscando en tu Mac"
+        } else if searching {
+            "Nada coincide con «${trim_display(t.search_query, 24u64)}»"
+        } else if is_shots(t) {
+            "No hay capturas guardadas como archivo"
+        } else {
+            "No hay PDFs en tu carpeta de usuario"
+        }
+        v.text("t", title, v.style(txt(f_strong(), c_text(th))))
+        if searching { text_btn(mut v, "a", "Borrar búsqueda", "", .Secondary, false, th, Msg.ClearSearch { pane: .Library }) }
+    }
+    let _ = s
+}

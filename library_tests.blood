@@ -1,0 +1,71 @@
+namespace velo
+
+fn lib_sample() -> AppState {
+    let s = AppState { home_dir: "/z", headless: true, tab: .Pdfs, show_inspector: false, sidebar: .Closed }
+    s.library.tabs = library_tabs()
+    let text = "papers\t10\t300\t12\t/z/a.pdf\nlegal\t20\t200\t2\t/z/b.pdf\npapers\t30\t100\t0\t/z/c.pdf\nother\t5\t400\t1\t/z/d.pdf\nroto\nend"
+    s.library.tabs[LIB_PDFS].entries = parse_library(text)
+    s.library.tabs[LIB_PDFS].dir_sizes_loaded = true
+    return s
+}
+
+test "PDFs are grouped, the largest group first and the unknown ones last" {
+    let s = lib_sample()
+    let t = s.library.tabs[LIB_PDFS].clone()
+    assert t.entries.len() == 4u64
+    let g = library_groups(t, visible_entries(t))
+    assert g.len() == 3u64
+    assert g[0u64].id == "papers" && g[0u64].bytes == 40u64 && g[2u64].id == "other"
+    t.kind_lens_on = true
+    t.kind_lens_id = "papers"
+    assert visible_entries(t).len() == 2u64
+}
+
+test "captures go from new to old and months have names" {
+    let t = library_tabs()[LIB_SHOTS].clone()
+    t.entries = parse_library("2026-11\t1\t10\t0\t/z/a.png\ntoday\t1\t90\t0\t/z/b.png\nweek\t1\t50\t0\t/z/c.png\nend")
+    let g = library_groups(t, visible_entries(t))
+    assert g[0u64].label == "Hoy" && g[1u64].id == "week" && g[2u64].label == "Noviembre 2026"
+}
+
+test "the library never becomes a folder pane, and actions land on its files" {
+    let s = lib_sample()
+    s.split_enabled = true
+    s.active_pane = .Right
+    assert live_side(s) is .Library && !split_on(s)
+    on_tab(mut s, .Library) { mut t => t.selected_path = "/z/b.pdf" }
+    assert picked_here(s).len() == 1u64 && side_dir(s, .Library) == "/z"
+    library_renamed(mut s, "/z/nuevo.pdf")
+    assert picked_here(s)[0u64].name == "nuevo.pdf"
+    on_tab(mut s, .Library) { mut t => forget_paths(mut t, ["/z/nuevo.pdf"]) }
+    assert s.library.tabs[LIB_PDFS].entries.len() == 3u64 && picked_here(s).len() == 0u64
+    s.tab = .Folders
+    assert live_side(s) is .Right
+}
+
+test "clipboard lines are read and anything odd is refused" {
+    let id = "2bbe2dbb864ff82799ecb941"
+    let good = "$id\tlink\t1700\t16:10\t28 dic\tSafari\t25\t0\t0\t$id.txt\thttps://example.com"
+    match parse_clip(good) {
+        .Some(c) => { assert c.kind is .Link && c.app == "Safari" && c.file == "$id.txt" }
+        .None => { assert false }
+    }
+    assert parse_clip(good.replace("$id.txt", "../../Documents/x.txt")) is .None
+    assert parse_clip(good.replace("link", "otro")) is .None
+    assert !is_clip_id("../../../../etc/passwd12") && !is_clip_id("") && is_clip_id(id)
+}
+
+test "the clipboard separates today from before, keeps pins and filters" {
+    let a = "2bbe2dbb864ff82799ecb941"
+    let b = "9e387f50a9de3403f69c3ef7"
+    let s = AppState { home_dir: "/z" }
+    finish_clips(mut s, "today\t1000\nyesterday\t500\npin\t$b\n$a\ttext\t1500\t16:10\t28 dic\tNotas\t5\t0\t0\t$a.txt\tHola ñandú\n$b\timage\t100\t09:00\t2 dic\t\t9\t30\t40\t$b.png\t\nend")
+    assert s.clips.len() == 2u64 && !s.clips[0u64].pinned && s.clips[1u64].pinned
+    assert clip_when(s, s.clips[0u64]) == "Hoy, 16:10" && clip_when(s, s.clips[1u64]) == "2 dic, 09:00"
+    s.clip_query = "nandu"
+    assert clip_shown(s, s.clips[0u64]) && !clip_shown(s, s.clips[1u64])
+    s.clip_query = ""
+    s.clip_filter = .Images
+    assert !clip_shown(s, s.clips[0u64]) && clip_shown(s, s.clips[1u64])
+    assert prefs_text(s).contains("clips=1")
+}

@@ -70,6 +70,13 @@ test "scenes always return full rows" {
     }
 }
 
+test "menubar monitor preference is remembered" {
+    let s = AppState { menubar: true }
+    assert prefs_text(s).contains("menubar=1")
+    s.menubar = false
+    assert prefs_text(s).contains("menubar=0")
+}
+
 test "click selects, two clicks open, Command-A takes all, Escape clears" {
     provide { std.sys.Host, ui.WindowHost } {
         let s = sample("/z")
